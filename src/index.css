@@ -1,0 +1,21 @@
+:root { --ink: #1d1426; --panel: #2a1d38; --ivory: #efe6d2; --marigold: #f2a900; --teal: #3fa7a0; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--ink); color: var(--ivory); font-family: Hind, system-ui, sans-serif; }
+main { max-width: 1000px; margin: 0 auto; padding: 24px 16px; }
+h1 { font-family: "Tiro Devanagari Hindi", serif; font-size: 2.6rem; font-weight: 400; margin: 0; color: var(--marigold); }
+header p { margin: 4px 0 16px; opacity: .8; }
+.controls { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; margin-bottom: 16px; }
+label { display: flex; flex-direction: column; gap: 4px; font-size: .9rem; }
+.check { flex-direction: row; align-items: center; gap: 8px; }
+select, button { font: inherit; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--teal); background: var(--panel); color: var(--ivory); }
+button { background: var(--marigold); color: var(--ink); border-color: var(--marigold); font-weight: 600; cursor: pointer; }
+:focus-visible { outline: 3px solid var(--teal); outline-offset: 2px; }
+.stage { position: relative; background: var(--panel); border-radius: 10px; overflow: hidden; }
+canvas { width: 100%; height: auto; display: block; touch-action: none; cursor: crosshair; }
+.readout { position: absolute; top: 12px; left: 16px; font-size: 1.2rem; color: var(--marigold); }
+.status { opacity: .75; }
+.readout { line-height: 1.2; }
+.readout .swara { font-family: "Tiro Devanagari Hindi", serif; font-size: 2rem; }
+.meter { position: relative; width: 160px; height: 4px; margin-top: 6px; background: rgba(239,230,210,.25); border-radius: 2px; }
+.meter::before { content: ""; position: absolute; left: 50%; top: -3px; width: 2px; height: 10px; background: var(--teal); }
+.meter i { position: absolute; top: -4px; width: 10px; height: 12px; margin-left: -5px; border-radius: 3px; background: var(--marigold); }
