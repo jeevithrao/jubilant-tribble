@@ -55,7 +55,30 @@ test("filter and ornament reset between sessions", () => {
   assert.equal(wiggle.feed(0.3, 0.3, 2).depth, 0);
   assert.deepEqual(murkiSequence([{cents: 0}, {cents: 204}], 0), [0,204,0,0,0]);
 });
-test("audio: quiet attack, exact pitch, release, drone cancellation and restart", async () => {
+
+const { droneRatios, DRONE_PATTERNS, FLUTE_HARMONICS, TANPURA_BRIGHT } = require("../.test-build/audio/synthesis.js");
+const { TanpuraEngine } = require("../.test-build/audio/tanpura.js");
+
+test("drone patterns use the matching just-intonation approximation and correct octave", () => {
+  const cents = {pa:702,ma:498,ni:1088,komalNi:996,sa:1200};
+  assert.equal(DRONE_PATTERNS.length, 5);
+  for (const {id} of DRONE_PATTERNS) {
+    const ratios = droneRatios(id);
+    assert.deepEqual(ratios.slice(1), [1,1,0.5]);
+    assert.ok(Math.abs(1200*Math.log2(ratios[0]) - (cents[id]-1200)) < 1e-9);
+  }
+});
+
+test("melody registers preserve tuning and fundamental-dominant flute spectrum", () => {
+  assert.equal(melodyFrequency(130, 0, "low"), 130);
+  assert.equal(melodyFrequency(130, 0, "middle"), 260);
+  assert.equal(melodyFrequency(130, 0, "high"), 520);
+  assert.equal(melodyFrequency(130, 1200, "high"), 1040);
+  assert.ok(FLUTE_HARMONICS.slice(2).every(x => x < FLUTE_HARMONICS[1]));
+  assert.equal(TANPURA_BRIGHT[1], 0);
+});
+
+function installAudioMock() {
   const contexts = [], timers = new Map(); let nextTimer = 0;
   const param = () => ({
     value: 0, log: [],
@@ -66,27 +89,92 @@ test("audio: quiet attack, exact pitch, release, drone cancellation and restart"
     linearRampToValueAtTime(v,t) { this.log.push(["linear",v,t]); },
     exponentialRampToValueAtTime(v,t) { this.log.push(["exp",v,t]); }
   });
-  const node = () => ({connect(){}, gain:param(), frequency:param(), threshold:param(), ratio:param(), setPeriodicWave(){}, start(){}, stop(){this.stopped=true;}});
+  const node = () => ({connect(){}, disconnect(){this.disconnected=true;}, gain:param(), frequency:param(), Q:param(),
+    threshold:param(), ratio:param(), setPeriodicWave(){}, start(){}, stop(){this.stopped=true;}});
   global.AudioContext = class {
-    constructor(){ this.currentTime=1; this.gains=[]; this.oscs=[]; this.state="running"; contexts.push(this); }
+    constructor(){ this.currentTime=1; this.gains=[]; this.oscs=[]; this.filters=[]; this.state="running"; contexts.push(this); }
     createGain(){ const n=node(); this.gains.push(n); return n; }
     createOscillator(){ const n=node(); this.oscs.push(n); return n; }
+    createBiquadFilter(){ const n=node(); this.filters.push(n); return n; }
     createDynamicsCompressor(){ return node(); }
     createPeriodicWave(){ return {}; }
-    async resume(){}
+    async resume(){ this.state="running"; }
     async close(){ this.state="closed"; }
   };
   global.window = {setInterval(fn){const key=++nextTimer; timers.set(key,fn);return key;}, clearInterval(key){timers.delete(key);}};
+  return {contexts,timers,tick(){for(const f of timers.values())f();}};
+}
+const last = p => p.log.at(-1);
+const plucks = ctx => ctx.gains.slice(1).filter((_,i)=>i%2===0).flatMap(g=>g.gain.log.filter(x=>x[0]==="linear"));
+
+test("audio: quiet attack, exact pitch, crossfaded voice, release, and restart", async () => {
+  const {contexts,timers} = installAudioMock();
   const audio = new AudioEngine();
+  audio.setDroneLevel(0.4);
   await audio.start();
   const c = contexts[0];
   audio.setSa(130); audio.play(0,1);
-  assert.ok(c.oscs[0].frequency.log.some(x => x[0]==="set" && x[1]===260));
-  assert.equal(c.gains[1].gain.log.at(-1)[1], 0.23);
-  audio.play(null); assert.equal(c.gains[1].gain.log.at(-1)[1],0);
+  for(const o of c.oscs.slice(0,2)) assert.ok(o.frequency.log.some(x => x[0]==="set" && x[1]===260));
+  assert.equal(last(c.gains[1].gain)[1], 0.23);
+  audio.setVoice("pure");
+  assert.equal(last(c.gains[2].gain)[1],0);
+  assert.equal(last(c.gains[3].gain)[1],1);
+  audio.setRegister("low");
+  for(const o of c.oscs.slice(0,2)) assert.equal(last(o.frequency)[1],130);
+  audio.setSa(140);
+  for(const o of c.oscs.slice(0,2)) assert.equal(last(o.frequency)[1],140);
+  audio.play(null); assert.equal(last(c.gains[1].gain)[1],0);
   audio.setDrone(true); assert.equal(timers.size,1);
   audio.setDrone(false); assert.equal(timers.size,0);
-  for (const g of c.gains.slice(2)) { assert.equal(g.gain.log.at(-2)[0],"hold"); assert.equal(g.gain.log.at(-1)[1],0); }
+  for(const g of c.gains.slice(5)) assert.equal(last(g.gain)[1],0);
   audio.stop(); assert.equal(c.state,"closed"); assert.ok(c.oscs.every(o => o.stopped));
-  await audio.start(); assert.equal(contexts.length,2); audio.stop();
+  await audio.start(); assert.equal(contexts.length,2);
+  assert.equal(contexts[1].gains[4].gain.value,0.4);
+  audio.stop();
+});
+
+test("small accumulated pitch motion eventually updates the audio frequency", async () => {
+  const {contexts} = installAudioMock(), audio = new AudioEngine();
+  await audio.start();
+  audio.play(0); const o=contexts[0].oscs[0], initial=o.frequency.log.length;
+  audio.play(.02); audio.play(.04);
+  assert.equal(o.frequency.log.length, initial);
+  audio.play(.06);
+  assert.ok(o.frequency.log.length>initial);
+  audio.stop();
+});
+
+test("tanpura scheduler cycles the strings and skips missed plucks", () => {
+  const mock=installAudioMock(), ctx=new AudioContext();
+  const t=new TanpuraEngine(ctx, {}, {saHz:130,tuning:"pa",level:.55,spacing:.9});
+  t.setEnabled(true);
+  assert.equal(mock.timers.size,1); assert.equal(plucks(ctx).length,1);
+  for(const time of [1.84,2.74,3.64]) { ctx.currentTime=time; mock.tick(); }
+  assert.equal(plucks(ctx).length,4);
+  for(let i=0;i<4;i++) assert.equal(ctx.gains[1+i*2].gain.log.filter(x=>x[0]==="linear").length,1);
+  ctx.currentTime=25; mock.tick();
+  assert.equal(plucks(ctx).length,5);
+  assert.equal(plucks(ctx).filter(event=>event[2]>=25).length,1);
+  t.setEnabled(false); assert.equal(mock.timers.size,0);
+  for(const gain of ctx.gains.slice(1)) assert.equal(last(gain.gain)[1],0);
+  const count=plucks(ctx).length; ctx.currentTime=30; mock.tick(); assert.equal(plucks(ctx).length,count);
+  t.dispose(); assert.ok(ctx.oscs.every(o=>o.stopped));
+});
+test("tanpura retunes and changes level without a second scheduler", () => {
+  const mock=installAudioMock(), ctx=new AudioContext();
+  const drone=new TanpuraEngine(ctx, {}, {saHz:130,tuning:"pa",level:.5,spacing:.9});
+  drone.setEnabled(true); drone.setEnabled(true);
+  assert.equal(mock.timers.size,1);
+  drone.setTuning("ma"); assert.equal(mock.timers.size,1);
+  assert.ok(Math.abs(last(ctx.oscs[0].frequency)[1]-130*droneRatios("ma")[0])<1e-9);
+  drone.setSa(140);
+  assert.ok(Math.abs(last(ctx.oscs[0].frequency)[1]-140*droneRatios("ma")[0])<1e-9);
+  assert.equal(last(ctx.oscs[2].frequency)[1],140);
+  drone.setLevel(0); assert.equal(last(ctx.gains[0].gain)[1],0);
+  drone.setSpacing(0.65);
+  ctx.currentTime=1.12; mock.tick();
+  const count=plucks(ctx).length;
+  ctx.currentTime=1.75; mock.tick();
+  assert.equal(plucks(ctx).length,count+1);
+  drone.dispose(); assert.equal(mock.timers.size,0);
 });

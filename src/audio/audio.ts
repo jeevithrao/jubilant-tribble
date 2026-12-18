@@ -1,21 +1,28 @@
-export type Voice = "flute" | "pure";
+import { clamp, DroneTuning, FLUTE_HARMONICS, harmonicWave, hold, melodyFrequency, Register } from "./synthesis";
+import { TanpuraEngine } from "./tanpura";
 
-export const melodyFrequency = (saHz: number, cents: number) => saHz * 2 * 2 ** (cents / 1200);
-const clamp = (v: number) => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+export type Voice = "flute" | "pure";
+export { melodyFrequency } from "./synthesis";
+export type { DroneTuning, Register } from "./synthesis";
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private voice: GainNode | null = null;
-  private oscillator: OscillatorNode | null = null;
-  private fluteWave: PeriodicWave | null = null;
-  private strings: { osc: OscillatorNode; gain: GainNode; ratio: number }[] = [];
-  private pluckTimer: number | undefined;
+  private oscillators: OscillatorNode[] = [];
+  private voiceMix: GainNode[] = [];
+  private fluteFilter: BiquadFilterNode | null = null;
+  private tanpura: TanpuraEngine | null = null;
   private saHz = 130.81;
   private droneOn = false;
+  private droneTuning: DroneTuning = "pa";
+  private droneLevel = 0.55;
+  private droneSpacing = 0.9;
   private selectedVoice: Voice = "flute";
+  private register: Register = "middle";
   private lastCents: number | null = null;
   private lastVolume = 0;
+  private lastHz: number | null = null;
   private masterVolume = 0.65;
 
   async start() {
@@ -28,33 +35,47 @@ export class AudioEngine {
     limiter.ratio.value = 4;
     this.master.connect(limiter); limiter.connect(ctx.destination);
 
-    // Fundamental-dominant tone, quiet harmonics and no beating detune.
-    const real = new Float32Array(5);
-    const imag = new Float32Array([0, 1, 0.12, 0.065, 0.018]);
-    this.fluteWave = ctx.createPeriodicWave(real, imag);
-    this.oscillator = ctx.createOscillator();
-    this.voice = ctx.createGain(); this.voice.gain.value = 0;
-    this.setVoice(this.selectedVoice);
-    this.oscillator.frequency.value = melodyFrequency(this.saHz, 0);
-    this.oscillator.connect(this.voice); this.voice.connect(this.master);
-    this.oscillator.start();
-
-    const droneWave = ctx.createPeriodicWave(new Float32Array(7), new Float32Array([0, 1, 0.30, 0.16, 0.08, 0.035, 0.015]));
-    [0.75, 1, 1, 0.5].forEach((ratio) => {
-      const osc = ctx.createOscillator();
-      osc.setPeriodicWave(droneWave); osc.frequency.value = this.saHz * ratio;
-      const gain = ctx.createGain(); gain.gain.value = 0;
-      osc.connect(gain); gain.connect(this.master!); osc.start();
-      this.strings.push({ osc, gain, ratio });
+    // The same exact fundamental for both voices; switching timbre crossfades,
+    // rather than changing oscillator waveforms mid-note.
+    this.voice = ctx.createGain();
+    this.voice.gain.value = 0;
+    this.voice.connect(this.master);
+    const flute = ctx.createOscillator(), pure = ctx.createOscillator();
+    flute.setPeriodicWave(harmonicWave(ctx, FLUTE_HARMONICS));
+    pure.type = "sine";
+    this.fluteFilter = ctx.createBiquadFilter();
+    this.fluteFilter.type = "lowpass";
+    this.fluteFilter.Q.value = 0.45;
+    this.fluteFilter.frequency.value = 2200;
+    flute.connect(this.fluteFilter);
+    for (const [i, o] of [flute, pure].entries()) {
+      o.frequency.value = melodyFrequency(this.saHz, 0, this.register);
+      const mix = ctx.createGain();
+      mix.gain.value = (this.selectedVoice === "flute" ? i === 0 : i === 1) ? 1 : 0;
+      (i === 0 ? this.fluteFilter : o).connect(mix);
+      mix.connect(this.voice);
+      o.start();
+      this.oscillators.push(o); this.voiceMix.push(mix);
+    }
+    this.tanpura = new TanpuraEngine(ctx, this.master, {
+      saHz: this.saHz, tuning: this.droneTuning, level: this.droneLevel, spacing: this.droneSpacing,
     });
     await ctx.resume();
+    if (this.ctx === ctx) this.tanpura?.setEnabled(this.droneOn);
   }
 
   setVoice(voice: Voice) {
     this.selectedVoice = voice;
-    if (!this.oscillator) return;
-    if (voice === "pure") this.oscillator.type = "sine";
-    else if (this.fluteWave) this.oscillator.setPeriodicWave(this.fluteWave);
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    this.voiceMix.forEach((g, i) => g.gain.setTargetAtTime(
+      (voice === "flute" ? i === 0 : i === 1) ? 1 : 0, t, 0.025));
+  }
+
+  setRegister(register: Register) {
+    if (this.register === register) return;
+    this.register = register;
+    if (this.lastCents !== null) this.setPitch(this.lastCents, false);
   }
 
   setMasterVolume(volume: number) {
@@ -65,69 +86,67 @@ export class AudioEngine {
   setSa(hz: number) {
     if (!Number.isFinite(hz) || hz <= 0) return;
     this.saHz = hz;
-    if (!this.ctx) return;
-    const t = this.ctx.currentTime;
-    this.strings.forEach(s => s.osc.frequency.setTargetAtTime(hz * s.ratio, t, 0.04));
-    if (this.lastCents !== null) this.oscillator?.frequency.setTargetAtTime(melodyFrequency(hz, this.lastCents), t, 0.012);
+    this.tanpura?.setSa(hz);
+    if (this.lastCents !== null) this.setPitch(this.lastCents, false);
   }
 
-  setDrone(on: boolean) {
-    if (on === this.droneOn && (on ? this.pluckTimer !== undefined : true)) return;
-    this.droneOn = on;
-    window.clearInterval(this.pluckTimer);
-    this.pluckTimer = undefined;
+  setDrone(on: boolean) { this.droneOn = on; this.tanpura?.setEnabled(on); }
+  setDroneTuning(tuning: DroneTuning) { this.droneTuning = tuning; this.tanpura?.setTuning(tuning); }
+  setDroneLevel(level: number) { this.droneLevel = clamp(level); this.tanpura?.setLevel(this.droneLevel); }
+  setDroneSpacing(seconds: number) { this.droneSpacing = clamp(seconds, 0.65, 1.4); this.tanpura?.setSpacing(this.droneSpacing); }
+
+  private setPitch(cents: number, attack: boolean) {
     if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    for (const s of this.strings) {
-      s.gain.gain.cancelAndHoldAtTime(now);
-      s.gain.gain.setTargetAtTime(0, now, 0.07);
+    const t = this.ctx.currentTime, hz = melodyFrequency(this.saHz, cents, this.register);
+    // Compare against the last scheduled pitch, not just the previous camera frame.
+    if (!attack && this.lastHz !== null && Math.abs(1200 * Math.log2(hz / this.lastHz)) < 0.05) return;
+    this.lastHz = hz;
+    this.fluteFilter?.frequency.setTargetAtTime(clamp(hz * (2.5 + 2.5 * this.lastVolume), 450, 6500), t, 0.055);
+    for (const o of this.oscillators) {
+      if (attack) {
+        o.frequency.cancelScheduledValues(t);
+        o.frequency.setValueAtTime(hz, t);
+      } else o.frequency.setTargetAtTime(hz, t, 0.009);
     }
-    if (!on) return;
-    let i = 0;
-    const pluck = () => {
-      if (!this.ctx || !this.droneOn) return;
-      const t = this.ctx.currentTime;
-      const s = this.strings[i++ % this.strings.length];
-      const g = s.gain.gain;
-      g.cancelAndHoldAtTime(t);
-      g.linearRampToValueAtTime(0.042, t + 0.045);
-      g.exponentialRampToValueAtTime(0.0001, t + 3.2);
-    };
-    pluck();
-    this.pluckTimer = window.setInterval(pluck, 900);
   }
 
   play(cents: number | null, volume = 0.5) {
-    if (!this.ctx || !this.voice || !this.oscillator) return;
+    if (!this.ctx || !this.voice) return;
     const t = this.ctx.currentTime;
     if (cents === null || !Number.isFinite(cents)) {
-      if (this.lastCents !== null) this.voice.gain.setTargetAtTime(0, t, 0.045);
-      this.lastCents = null; this.lastVolume = 0;
+      if (this.lastCents !== null) {
+        hold(this.voice.gain, t);
+        this.voice.gain.setTargetAtTime(0, t, 0.055);
+      }
+      this.lastCents = null; this.lastVolume = 0; this.lastHz = null;
       return;
     }
     const attack = this.lastCents === null;
     const v = clamp(volume);
-    if (attack || Math.abs(cents - this.lastCents!) > 0.05) {
-      if (attack) {
-        this.oscillator.frequency.cancelScheduledValues(t);
-        this.oscillator.frequency.setValueAtTime(melodyFrequency(this.saHz, cents), t);
-      } else this.oscillator.frequency.setTargetAtTime(melodyFrequency(this.saHz, cents), t, 0.009);
-    }
-    if (attack || Math.abs(v - this.lastVolume) >= 0.015) {
-      this.voice.gain.setTargetAtTime(v * 0.23, t, attack ? 0.025 : 0.04);
+    const hz = melodyFrequency(this.saHz, cents, this.register);
+    const pitchChanged = attack || Math.abs(cents - this.lastCents!) > 0.05;
+    const volumeChanged = attack || Math.abs(v - this.lastVolume) >= 0.015;
+    this.setPitch(cents, attack);
+    if (volumeChanged) {
+      if (attack) hold(this.voice.gain, t);
+      this.voice.gain.setTargetAtTime(Math.pow(v, 1.2) * 0.23, t, attack ? 0.045 : 0.04);
       this.lastVolume = v;
     }
+    // A louder flute opens its harmonic spectrum without detuning pitch.
+    if (pitchChanged || volumeChanged) this.fluteFilter?.frequency.setTargetAtTime(
+      clamp(hz * (2.5 + 2.5 * v), 450, 6500), t, 0.055);
     this.lastCents = cents;
   }
 
   stop() {
-    this.setDrone(false);
+    this.droneOn = false;
+    this.tanpura?.dispose(); this.tanpura = null;
     const ctx = this.ctx;
     this.ctx = null;
-    this.lastCents = null; this.lastVolume = 0;
-    this.oscillator?.stop();
-    this.strings.forEach(s => s.osc.stop());
-    this.oscillator = null; this.voice = null; this.master = null; this.fluteWave = null; this.strings = [];
+    this.lastCents = null; this.lastVolume = 0; this.lastHz = null;
+    for (const o of this.oscillators) o.stop();
+    this.oscillators = []; this.voiceMix = [];
+    this.voice = null; this.master = null; this.fluteFilter = null;
     if (ctx && ctx.state !== "closed") void ctx.close().catch(() => {});
   }
 }

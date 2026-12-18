@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { HandLandmarker } from "@mediapipe/tasks-vision";
 import { RAGAS, SA_NAMES, Tradition } from "./music/ragas";
 import { resolve, saFrequency, nearestIndex, PitchMode } from "./music/engine";
-import { AudioEngine, Voice } from "./audio/audio";
+import { AudioEngine, Voice, Register, DroneTuning, melodyFrequency } from "./audio/audio";
+import { DRONE_PATTERNS } from "./audio/synthesis";
 import { createTracker, readHand } from "./hands";
 import { OneEuro } from "./filter";
 import { Wiggle, murkiSequence } from "./gamaka";
@@ -23,6 +24,10 @@ export default function App() {
   const [mode, setMode] = useState<PitchMode>("swara");
   const [voice, setVoice] = useState<Voice>("flute");
   const [volume, setVolume] = useState(65);
+  const [register, setRegister] = useState<Register>("middle");
+  const [droneTuning, setDroneTuning] = useState<DroneTuning>("pa");
+  const [droneLevel, setDroneLevel] = useState(55);
+  const [droneSpacing, setDroneSpacing] = useState(0.9);
   const [pinch, setPinch] = useState(30);
   const [gamaka, setGamaka] = useState(false);
   const [cameraState, setCameraState] = useState<"off" | "requesting" | "loading" | "ready" | "error">("off");
@@ -32,6 +37,9 @@ export default function App() {
 
   const ragaList = useMemo(() => RAGAS.filter((r) => r.tradition === tradition), [tradition]);
   const raga = ragaList.find((r) => r.id === ragaId) ?? ragaList[0];
+  const droneSwara = { pa: "P", ma: "m", ni: "N", komalNi: "n", sa: "S" } as const;
+  const droneMatches = raga.swaras.includes(droneSwara[droneTuning]);
+  const dronePattern = DRONE_PATTERNS.find(p => p.id === droneTuning)!;
 
   const audio = useRef(new AudioEngine());
   const video = useRef<HTMLVideoElement>(null);
@@ -60,6 +68,10 @@ export default function App() {
   useEffect(() => { audio.current.setDrone(drone && started); }, [drone, started]);
   useEffect(() => { audio.current.setVoice(voice); }, [voice]);
   useEffect(() => { audio.current.setMasterVolume(volume / 100); }, [volume]);
+  useEffect(() => { audio.current.setRegister(register); }, [register]);
+  useEffect(() => { audio.current.setDroneTuning(droneTuning); }, [droneTuning]);
+  useEffect(() => { audio.current.setDroneLevel(droneLevel / 100); }, [droneLevel]);
+  useEffect(() => { audio.current.setDroneSpacing(droneSpacing); }, [droneSpacing]);
   useEffect(() => { murki.current.seq = []; phase.current = 0; previousSwara.current = null; }, [raga.id, mode, gamaka]);
 
   function resetInput() {
@@ -372,6 +384,11 @@ export default function App() {
             <option value="flute">Soft flute</option><option value="pure">Pure tone</option>
           </select>
         </label>
+        <label>Melody register
+          <select value={register} onChange={e => setRegister(e.target.value as Register)}>
+            <option value="low">Low (mandra)</option><option value="middle">Middle (madhya)</option><option value="high">High (taar)</option>
+          </select>
+        </label>
         <label>Volume {volume}%
           <input type="range" min="0" max="100" value={volume} onChange={e => setVolume(Number(e.target.value))} />
         </label>
@@ -392,6 +409,25 @@ export default function App() {
           {cameraState !== "off" && <button className="secondary" onClick={stopCamera}>Turn camera off</button>}
         </>}
       </div>
+
+      <details className="sound-settings" open>
+        <summary>Tanpura &amp; tuning <span>{drone ? dronePattern.name : "Off"}</span></summary>
+        <div className="sound-controls">
+          <label>Drone pattern
+            <select value={droneTuning} onChange={e => setDroneTuning(e.target.value as DroneTuning)}>
+              {DRONE_PATTERNS.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+          <label>Drone level {droneLevel}%
+            <input type="range" min="0" max="100" value={droneLevel} onChange={e => setDroneLevel(Number(e.target.value))} />
+          </label>
+          <label>Pluck interval {droneSpacing.toFixed(2)} s
+            <input type="range" min="0.65" max="1.4" step="0.05" value={droneSpacing} onChange={e => setDroneSpacing(Number(e.target.value))} />
+          </label>
+          <div className="sound-reference"><span>Melody Sa</span><strong>{melodyFrequency(saFrequency(sa), 0, register).toFixed(1)} Hz</strong><span>{dronePattern.sequence}</span></div>
+        </div>
+        {!droneMatches && <p className="tuning-warning">This drone swara is not in {raga.name}'s current scale. Try Pa or Sa only for practice.</p>}
+      </details>
 
       <div className="stage">
         <video ref={video} playsInline muted autoPlay aria-label="Live mirrored camera preview" />
