@@ -2,7 +2,7 @@ import { Tala, TalaId, TALAS, talaBeats } from "./talas";
 import { BeatPosition, MIN_BPM, MAX_BPM } from "./transport";
 
 interface Props {
-  tala: Tala; enabled: boolean; started: boolean; bpm: number; volume: number; position: BeatPosition | null;
+  tala: Tala; locked?: boolean; enabled: boolean; started: boolean; bpm: number; volume: number; position: BeatPosition | null;
   onTala: (tala: TalaId) => void; onEnabled: (enabled: boolean) => void;
   onBpm: (bpm: number) => void; onVolume: (volume: number) => void; onRestart: () => void;
 }
@@ -14,19 +14,19 @@ export function TalaPanel(p: Props) {
   return <details className="sound-settings tala-panel" open>
     <summary>Tala &amp; rhythm <span>{p.enabled ? `${p.tala.name} · ${p.bpm} BPM` : "Off"}</span></summary>
     <div className="sound-controls">
-      <label className="check rhythm-toggle"><input type="checkbox" checked={p.enabled} onChange={e=>p.onEnabled(e.target.checked)}/> Rhythm</label>
+      <label className="check rhythm-toggle"><input type="checkbox" disabled={p.locked} checked={p.enabled} onChange={e=>p.onEnabled(e.target.checked)}/> Rhythm</label>
       <label>Tala
-        <select value={p.tala.id} onChange={e=>p.onTala(e.target.value as TalaId)}>
+        <select disabled={p.locked} value={p.tala.id} onChange={e=>p.onTala(e.target.value as TalaId)}>
           {TALAS.filter(t=>t.tradition===p.tala.tradition).map(t=><option key={t.id} value={t.id}>{t.name} · {talaBeats(t).length} beats</option>)}
         </select>
       </label>
       <label>Tempo {p.bpm} BPM
-        <input type="range" min={MIN_BPM} max={MAX_BPM} step="1" value={p.bpm} onChange={e=>p.onBpm(Number(e.target.value))}/>
+        <input type="range" min={MIN_BPM} max={MAX_BPM} step="1" disabled={p.locked} value={p.bpm} onChange={e=>p.onBpm(Number(e.target.value))}/>
       </label>
       <label>Rhythm level {p.volume}%
         <input type="range" min="0" max="100" value={p.volume} onChange={e=>p.onVolume(Number(e.target.value))}/>
       </label>
-      <button type="button" className="secondary" disabled={!p.enabled||!p.started} onClick={p.onRestart}>Restart cycle</button>
+      <button type="button" className="secondary" disabled={p.locked||!p.enabled||!p.started} onClick={p.onRestart}>Restart cycle</button>
     </div>
     <div className="tala-status">
       <span>{p.tala.groups.map(g=>g.beats.length).join(" + ")} · {p.tala.percussion}</span>

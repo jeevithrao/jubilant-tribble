@@ -441,3 +441,86 @@ test("melody, drone and rhythm can run independently with no leftover timers", a
   assert.equal(mock.timers.size,0);
   audio.stop();
 });
+
+const { PracticeSession, exerciseNotes, EXERCISES } = require("../.test-build/practice/engine.js");
+const { parseHistory, addResult, loadHistory, saveHistory } = require("../.test-build/practice/history.js");
+const cfg = (mode="guided", difficulty="beginner") => ({raga:RAGAS[0],exercise:"foundation",difficulty,mode,bpm:60});
+function feedRange(s,from,to,pitch) {
+  let v;
+  for(let t=from;t<to-1e-8;t+=.02) v=s.feed(t,pitch);
+  return s.feed(to,pitch);
+}
+test("practice exercises use only selected raga notes and preserve octave endpoints",()=>{
+  for(const r of RAGAS){
+    const allowed=[...r.swaras.map(k=>SWARA[k].cents),1200];
+    for(const e of EXERCISES){
+      const sequence=exerciseNotes(r,e.id);
+      assert.ok(sequence.length>=5);
+      assert.ok(sequence.every(n=>allowed.includes(n.cents)));
+    }
+    assert.deepEqual(exerciseNotes(r,"ascending").map(n=>n.cents),allowed);
+    assert.deepEqual(exerciseNotes(r,"descending").map(n=>n.cents),[...allowed].reverse());
+    assert.equal(exerciseNotes(r,"both").filter(n=>n.cents===1200).length,1);
+  }
+});
+test("guided practice requires a sustained in-tune note and does not reward missing frames",()=>{
+  const s=new PracticeSession(cfg(),0);
+  feedRange(s,0,.2,0);
+  assert.equal(s.view().index,0);
+  s.feed(2,0); assert.equal(s.view().progress,0);
+  feedRange(s,2.02,2.2,0);assert.equal(s.view().index,0);
+  feedRange(s,2.22,2.6,300);assert.equal(s.view().progress,0);
+  feedRange(s,2.62,3.02,0);assert.equal(s.view().index,1);
+  for(let i=1;i<s.notes.length;i++) feedRange(s,3.02+(i-1)*.44+.02,3.02+i*.44,s.notes[i].cents);
+  const r=s.view().result;
+  assert.equal(r.matched,5); assert.equal(r.timing,null); assert.ok(r.pitch<100 && r.pitch>0);
+  assert.equal(s.feed(20,null).result,r);
+});
+test("difficulty tightens pitch target and hold requirement",()=>{
+  const easy=new PracticeSession(cfg(),0), hard=new PracticeSession(cfg("guided","advanced"),0);
+  feedRange(easy,0,.42,25);feedRange(hard,0,.42,25);
+  assert.equal(easy.view().index,1);
+  assert.equal(hard.view().index,0);
+  feedRange(hard,.44,.9,0);assert.equal(hard.view().index,0);
+  feedRange(hard,.92,1.05,0);assert.equal(hard.view().index,1);
+});
+test("timed practice follows exact rhythm anchor, has four count-in beats and scores on-time held notes",()=>{
+  const s=new PracticeSession(cfg("timed"),0,.06);
+  assert.equal(s.view().countIn,4);
+  feedRange(s,0,4.04,null);
+  for(let i=0;i<s.notes.length;i++){
+    const t=4.06+i;
+    feedRange(s,t,t+.96,s.notes[i].cents);
+  }
+  const r=s.feed(9.08,null).result;
+  assert.equal(r.matched,5);assert.equal(r.pitch,100);assert.equal(r.timing,100);assert.equal(r.score,100);
+});
+test("timed practice marks missed notes, late entrances and pre-held notes independently",()=>{
+  const s=new PracticeSession(cfg("timed"),0,0);
+  feedRange(s,0,4.98,0); // first note pre-held: pitch credit only
+  feedRange(s,5,5.98,null); // second note missed
+  feedRange(s,6,6.38,null);
+  feedRange(s,6.4,6.98,s.notes[2].cents); // late but enough duration
+  feedRange(s,7,7.98,s.notes[3].cents); // on time
+  feedRange(s,8,8.98,s.notes[4].cents); // on time
+  const r=s.feed(9.01,null).result;
+  assert.equal(r.matched,4);assert.equal(r.pitch,80);assert.equal(r.timing,40);assert.equal(r.score,60);
+});
+test("timed practice cannot gain pitch credit across suspended frames",()=>{
+  const s=new PracticeSession(cfg("timed"),0,0);
+  s.feed(4,0);s.feed(10,0);
+  assert.equal(s.view().result.pitch,0);assert.equal(s.view().result.timing,0);
+});
+test("practice history ignores corrupt records, caps retained results and handles unavailable storage",()=>{
+  const result={date:new Date().toISOString(),raga:"Yaman",exercise:"foundation",difficulty:"beginner",mode:"guided",bpm:60,total:5,matched:5,pitch:90,timing:null,score:90};
+  assert.deepEqual(parseHistory("broken"),[]);
+  assert.deepEqual(parseHistory(JSON.stringify([null,{}, {...result,score:101}, result])),[result]);
+  let history=[];for(let i=0;i<35;i++) history=addResult(history,result);
+  assert.equal(history.length,30);
+  const data=new Map();
+  global.localStorage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+  assert.equal(saveHistory(history),true);assert.deepEqual(loadHistory(),history);
+  global.localStorage={getItem(){throw Error("blocked")},setItem(){throw Error("blocked")}};
+  assert.equal(saveHistory(history),false);assert.deepEqual(loadHistory(),[]);
+  delete global.localStorage;
+});

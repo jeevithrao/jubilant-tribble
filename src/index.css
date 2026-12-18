@@ -79,3 +79,22 @@ input[type=range], input[type=checkbox] { accent-color: var(--teal); }
 .tala-beat.current { background: var(--marigold); color: var(--ink); border-color: var(--marigold); }
 .tala-beat.current.wave { background: var(--teal); }
 .tala-panel button:disabled { opacity: .5; cursor: default; }
+.practice-panel button:disabled { opacity: .5; cursor: default; }
+.practice-sequence { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 14px; }
+.practice-note { min-width: 38px; text-align: center; padding: 7px 9px; background: #201b2d; border: 1px solid #3fa7a055; border-radius: 6px; }
+.practice-note.target { background: var(--marigold); color: var(--ink); border-color: var(--marigold); font-weight: 700; }
+.practice-note.hit { color: #8bddd6; border-color: var(--teal); }
+.practice-note.miss { color: #ffaaa1; border-color: #ffaaa1; }
+.swara-key.practice-target { outline: 3px solid var(--teal); outline-offset: -4px; }
+.practice-live,.practice-results { display: grid; grid-template-columns: 1fr 2fr 1fr; gap: 12px; align-items: center; background: #201b2d; border-radius: 9px; padding: 12px; margin-top: 12px; }
+.practice-live>div,.practice-results>div { display: flex; flex-direction: column; gap: 4px; }
+.practice-live strong,.practice-results strong { font-size: 1.6rem; color: var(--marigold); }
+.practice-caption,.practice-results span { opacity: .72; font-size: .8rem; }
+.practice-live progress { width: 100%; accent-color: var(--teal); height: 12px; }
+.practice-results { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.practice-history { margin-top: 14px; border-top: 1px solid #3fa7a045; padding-top: 12px; }
+.practice-history-list { display: grid; gap: 5px; margin: 10px 0; }
+.practice-history-list>div { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; background: #201b2d; border-radius: 6px; }
+.practice-history-list span { display: flex; flex-direction: column; }
+.practice-history-list small { opacity: .7; font-size: .75rem; }
+@media(max-width:480px) { .practice-live {grid-template-columns: 1fr 1fr;} .practice-feedback {grid-row:2;grid-column:1/-1;} .practice-results {grid-template-columns:repeat(2,1fr);} }

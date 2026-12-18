@@ -118,7 +118,8 @@ export class AudioEngine {
   }
 
   rhythmPosition() { return this.rhythm?.position() ?? null; }
-  restartRhythm() { this.rhythm?.restart(); }
+  restartRhythm() { return this.rhythm?.restart() ?? null; }
+  clockTime() { return this.ctx?.state === "running" ? this.ctx.currentTime : null; }
 
   private setPitch(cents: number, attack: boolean) {
     if (!this.ctx) return;

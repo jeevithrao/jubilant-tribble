@@ -21,6 +21,7 @@ export class TalaTransport {
     this.length = Math.max(1, Math.floor(length));
     this.nextOrdinal = 0;
     this.running = true;
+    return this.anchor;
   }
   stop() { this.running = false; }
   private describe(ordinal: number): BeatPosition {

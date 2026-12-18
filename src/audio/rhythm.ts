@@ -57,10 +57,11 @@ export class RhythmEngine {
   }
 
   restart() {
-    if (!this.enabled) return;
+    if (!this.enabled) return null;
     this.cancelHits(this.ctx.currentTime, false);
-    this.transport.start(this.ctx.currentTime, this.bpm, this.beats.length);
+    const anchor = this.transport.start(this.ctx.currentTime, this.bpm, this.beats.length);
     this.tick();
+    return anchor;
   }
 
   private tick() {

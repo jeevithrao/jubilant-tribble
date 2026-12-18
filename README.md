@@ -67,3 +67,13 @@ The multi-hand assignment and gesture thresholds are software-tested with simula
 - Carnatic: Adi Tala (8 beats: 4+2+2), showing the laghu and two drutams with clap, finger counts, and wave. Its percussion is a basic practice pulse, not a prescribed mridangam composition.
 - Set tempo between 40–180 BPM (one pulse per beat) and rhythm level from 0–100%. The audio clock drives playback and the current beat/cycle display together. Tempo changes preserve the cycle phase; changing tala or clicking Restart cycle begins a fresh cycle.
 - All percussion sounds are synthesized approximations, not recorded tabla or mridangam. Timing and cancellation are covered by simulated audio-clock tests; instrument timbre, browser latency and musical balance still need listening checks.
+
+## Guided learning and practice (CP6, v0.7.0)
+
+Start audio, choose a raga and any playing interface, then open **Learn & practice**. Select a first-three-swaras, ascending, descending, combined, or three-note pattern exercise. Exercises use the app's existing ordered swara sets; these are not authoritative aroha/avaroha or characteristic raga phrase transcriptions.
+
+- Guided mode: stay within the selected pitch tolerance for the required hold duration. Beginner, intermediate and advanced tighten tolerance (35/25/15 cents) and increase the hold (0.35/0.45/0.55 seconds). Guided pitch score is the proportion of observed sounding time in tune; silence and long frame gaps do not earn hold credit.
+- Timed mode: the selected tala restarts, with a four-beat count-in, followed by one target per beat. Pitch credit requires at least 40% of the beat in tune; timing credit requires a new entrance into the target tolerance within ±30/22/15% of a beat, respectively, and pitch credit for that beat. The score averages pitch and timing percentages. Rhythm is enabled for the exercise and restored to off afterward if it was originally off.
+- The target note is highlighted in the swara wheel or keyboard. Camera/freehand players see the target and cents deviation in the exercise panel. Feedback measures the app's commanded melody, not microphone pitch, actual audio output or external instruments.
+- Completed results are retained in browser local storage (latest 30, ten displayed) and can be cleared. No account or network storage is needed. Cancelled exercises are not saved. Changing relevant settings or leaving the window ends an active exercise.
+- Timing and scoring are software estimates based on the audio clock and observed frame samples. Real camera latency, accessibility and listening quality still need manual verification.

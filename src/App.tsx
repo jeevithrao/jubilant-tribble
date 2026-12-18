@@ -10,6 +10,9 @@ import { Wiggle, murkiSequence } from "./gamaka";
 import { clamp01, zone, cameraError } from "./gesture";
 import { discreteInterface, HeldNotes, keyIndex, PlayingInterface } from "./play/input";
 import { SwaraSurface } from "./play/SwaraSurface";
+import { PracticePanel } from "./practice/PracticePanel";
+import { PracticeConfig, PracticeSession, PracticeView } from "./practice/engine";
+import { addResult, loadHistory, saveHistory } from "./practice/history";
 import { TalaPanel } from "./rhythm/TalaPanel";
 import { TalaId, talaFor } from "./rhythm/talas";
 import { BeatPosition } from "./rhythm/transport";
@@ -29,6 +32,13 @@ const TRAIL_SECS = 5, TR_TOP = 60, TR_BOT = H - 110, MURKI_STEP = 0.07;
 
 export default function App() {
   const [started, setStarted] = useState(false);
+  const [audioReady, setAudioReady] = useState(false);
+  const [practiceView, setPracticeView] = useState<PracticeView|null>(null);
+  const [practiceConfig, setPracticeConfig] = useState<PracticeConfig|null>(null);
+  const [practiceRunning, setPracticeRunning] = useState(false);
+  const [practiceMessage, setPracticeMessage] = useState("");
+  const [practiceHistory, setPracticeHistory] = useState(loadHistory);
+  const [practiceSaved, setPracticeSaved] = useState(true);
   const [playingInterface, setPlayingInterface] = useState<PlayingInterface>("gesture");
   const [status, setStatus] = useState("Press Start to enable audio and camera.");
   const [tradition, setTradition] = useState<Tradition>("Hindustani");
@@ -71,6 +81,10 @@ export default function App() {
   const dronePattern = DRONE_PATTERNS.find(p => p.id === droneTuning)!;
 
   const audio = useRef(new AudioEngine());
+  const practiceSession = useRef<PracticeSession|null>(null);
+  const practiceRestoreRhythm = useRef(false);
+  const practiceLastUpdate = useRef(0);
+  const practiceHistoryRef = useRef(practiceHistory);
   const beatRef = useRef<BeatPosition | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -127,6 +141,51 @@ export default function App() {
   useEffect(() => {
     resetInput(); markTracking(false);
   }, [dual, handPreference, swapHands, controlRole]);
+
+  function updatePracticeHistory(next: typeof practiceHistory) {
+    practiceHistoryRef.current=next; setPracticeHistory(next); setPracticeSaved(saveHistory(next));
+  }
+  function restorePracticeRhythm() {
+    if (practiceRestoreRhythm.current) {
+      practiceRestoreRhythm.current=false; audio.current.setRhythm(false); setRhythm(false);
+    }
+  }
+  function cancelPractice(message = "") {
+    const active=practiceSession.current!==null;
+    practiceSession.current=null; restorePracticeRhythm();
+    setPracticeRunning(false); setPracticeView(null); setPracticeConfig(null);
+    setPracticeMessage(active?message||"Exercise ended. Unfinished results are not saved.":"");
+  }
+  function beginPractice(config: PracticeConfig) {
+    const clock=audio.current.clockTime();
+    if (clock===null || !running.current) {setPracticeMessage("Start audio before beginning an exercise.");return;}
+    cancelPractice(); resetInput();
+    let anchor: number|undefined;
+    if(config.mode==="timed"){
+      practiceRestoreRhythm.current=!rhythm;
+      audio.current.configureRhythm(tala,bpm,rhythmLevel/100);
+      audio.current.setRhythm(true);setRhythm(true);
+      anchor=audio.current.restartRhythm()??undefined;
+      if(anchor===undefined){restorePracticeRhythm();setPracticeMessage("Rhythm could not start.");return;}
+    }
+    const session=new PracticeSession(config,clock,anchor);
+    practiceSession.current=session;practiceLastUpdate.current=clock;
+    setPracticeConfig(config);setPracticeView(session.view());setPracticeRunning(true);setPracticeMessage("");
+  }
+  function feedPractice(cents: number|null) {
+    const session=practiceSession.current;if(!session)return;
+    const now=audio.current.clockTime();if(now===null)return;
+    const view=session.feed(now,cents);
+    if(view.result){
+      practiceSession.current=null;restorePracticeRhythm();setPracticeRunning(false);setPracticeView(view);
+      updatePracticeHistory(addResult(practiceHistoryRef.current,view.result));return;
+    }
+    if(now-practiceLastUpdate.current>=.075){practiceLastUpdate.current=now;setPracticeView(view);}
+  }
+  useEffect(()=>{
+    if(practiceSession.current)cancelPractice("Settings changed. Start a new exercise.");
+    else {setPracticeView(null);setPracticeConfig(null);}
+  },[raga.id,sa,register,mode,gamaka,playingInterface,bpm,tala.id,dual,handPreference,swapHands,controlRole]);
 
   function reportHands(message: string, target: SettingTarget | null = null) {
     if (infoRef.current !== message) { infoRef.current = message; setHandInfo(message); }
@@ -219,6 +278,7 @@ export default function App() {
 
   function dispose() {
     running.current = false; runId.current++;
+    practiceSession.current=null;practiceRestoreRhythm.current=false;
     if (raf.current !== undefined) cancelAnimationFrame(raf.current);
     raf.current = undefined;
     releaseCamera();
@@ -229,7 +289,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    const release = () => { if (document.hidden || !document.hasFocus()) resetInput(); };
+    const release = () => { if (document.hidden || !document.hasFocus()) { resetInput(); if(practiceSession.current)cancelPractice("Practice interrupted when the window lost focus. Start again."); } };
     const down = (event: KeyboardEvent) => {
       if (!running.current || !discreteInterface(playingRef.current) || event.ctrlKey || event.altKey || event.metaKey) return;
       const target = event.target;
@@ -330,6 +390,7 @@ export default function App() {
       if (!running.current || id !== runId.current) return;
       audio.current.setSa(saFrequency(sa));
       audio.current.setDrone(drone);
+      setAudioReady(true);
       loop();
       if (withCamera && playingRef.current === "gesture") void startCamera();
       else if (discreteInterface(playingRef.current)) setStatus("Ready. Hold a swara or use the displayed letter keys.");
@@ -337,12 +398,13 @@ export default function App() {
     } catch (error) {
       if (!running.current || id !== runId.current) return;
       console.error("Audio startup failed.", error);
-      dispose(); setStarted(false);
+      dispose(); setStarted(false);setAudioReady(false);
       setStatus("Audio could not start. Click Start to retry and check your browser's sound permissions.");
     }
   }
 
   function stop() {
+    cancelPractice();setAudioReady(false);
     dispose(); markTracking(false); setStarted(false); setCameraState("off");
     setReadout({ label: "-", dev: 0, on: false });
     setBeatPosition(null);
@@ -529,6 +591,7 @@ export default function App() {
       }
 
       audio.current.play(gate ? cents : null, e.volume);
+      feedPractice(gate && e.volume>.04 ? cents : null);
       const beat = audio.current.rhythmPosition();
       if (beat?.ordinal !== beatRef.current?.ordinal || beat?.index !== beatRef.current?.index || beat?.cycle !== beatRef.current?.cycle) {
         beatRef.current = beat; setBeatPosition(beat);
@@ -676,11 +739,16 @@ export default function App() {
       </details>
 
       <TalaPanel tala={tala} enabled={rhythm} started={started} bpm={bpm} volume={rhythmLevel}
-        position={beatPosition} onEnabled={setRhythm} onTala={setTalaId} onBpm={setBpm} onVolume={setRhythmLevel}
+        position={beatPosition} locked={practiceRunning&&practiceConfig?.mode==="timed"} onEnabled={setRhythm} onTala={setTalaId} onBpm={setBpm} onVolume={setRhythmLevel}
         onRestart={() => { audio.current.restartRhythm(); beatRef.current = null; setBeatPosition(null); }} />
+
+      <PracticePanel raga={raga} bpm={bpm} audioReady={audioReady} running={practiceRunning} view={practiceView}
+        sessionConfig={practiceConfig} history={practiceHistory} saved={practiceSaved} message={practiceMessage}
+        onStart={beginPractice} onCancel={()=>cancelPractice()} onClear={()=>updatePracticeHistory([])} />
 
       {isDiscrete && <SwaraSurface key={`${playingInterface}:${raga.id}`} kind={playingInterface === "wheel" ? "wheel" : "keyboard"}
         notes={notes} active={activeIndex < 0 ? null : activeIndex}
+        target={practiceRunning&&practiceView&&practiceSession.current ? notes.findIndex(n=>n.cents===practiceSession.current?.notes[practiceView.index]?.cents) : null}
         enabled={started} onHold={holdDirect} onRelease={releaseDirect} />}
       <div className={`stage ${playingInterface === "freehand" ? "freehand-stage" : ""} ${isDiscrete ? "discrete-trail" : ""}`} hidden={isDiscrete && !trail}>
         <video ref={video} hidden={playingInterface !== "gesture"} playsInline muted autoPlay aria-label="Live mirrored camera preview" />

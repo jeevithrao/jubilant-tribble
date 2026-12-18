@@ -6,12 +6,13 @@ interface Props {
   kind: "wheel" | "keyboard";
   notes: Note[];
   active: number | null;
+  target?: number | null;
   enabled: boolean;
   onHold: (token: string, index: number) => void;
   onRelease: (token: string) => void;
 }
 
-export function SwaraSurface({ kind, notes, active, enabled, onHold, onRelease }: Props) {
+export function SwaraSurface({ kind, notes, active, target, enabled, onHold, onRelease }: Props) {
   const pointer = useRef<number | null>(null);
   const pointerToken = (id: number) => "surface:" + id;
   const map = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -44,9 +45,9 @@ export function SwaraSurface({ kind, notes, active, enabled, onHold, onRelease }
       left: `${50 + 35 * Math.sin(angle)}%`, top: `${50 - 35 * Math.cos(angle)}%`,
     } : undefined;
     return <button type="button" key={note.cents} disabled={!enabled}
-      className={`swara-key ${active === i ? "active" : ""}`}
+      className={`swara-key ${active === i ? "active" : ""} ${target===i?"practice-target":""}`}
       style={placement as CSSProperties} aria-label={`${note.label}, ${note.cents} cents, key ${keyLabel(i)}`}
-      aria-pressed={active === i}
+      aria-pressed={active === i} aria-current={target===i?"step":undefined}
       onKeyDown={e => {
         if ((e.key === " " || e.key === "Enter") && enabled) {
           e.preventDefault();
