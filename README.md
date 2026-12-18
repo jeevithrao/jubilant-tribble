@@ -59,3 +59,11 @@ The camera supports single-hand (default) and two-hand layouts. Choose the physi
 - Only the assigned playing hand can start notes; reordered detections, low-confidence labels, approximate spatial swap detection and lost-hand rearming guard against accidental role transfers. Swara keyboard, wheel and freehand work as before.
 
 The multi-hand assignment and gesture thresholds are software-tested with simulated landmarks/hand samples, not real camera footage; actual accuracy, handedness and latency still require hardware calibration.
+
+## Tala and rhythm (CP5, v0.6.0)
+
+- Rhythm is optional (off by default) and works with each playing interface, separately from melody and tanpura. Start audio first or enable rhythm in advance.
+- Hindustani: Teentaal (16 beats: 4+4+4+4), Dadra (6: 3+3), Keherwa (8: 4+4). Each shows a beginner theka variant with sam, taali and khali markers.
+- Carnatic: Adi Tala (8 beats: 4+2+2), showing the laghu and two drutams with clap, finger counts, and wave. Its percussion is a basic practice pulse, not a prescribed mridangam composition.
+- Set tempo between 40–180 BPM (one pulse per beat) and rhythm level from 0–100%. The audio clock drives playback and the current beat/cycle display together. Tempo changes preserve the cycle phase; changing tala or clicking Restart cycle begins a fresh cycle.
+- All percussion sounds are synthesized approximations, not recorded tabla or mridangam. Timing and cancellation are covered by simulated audio-clock tests; instrument timbre, browser latency and musical balance still need listening checks.

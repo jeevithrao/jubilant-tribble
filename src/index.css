@@ -63,3 +63,19 @@ input[type=range], input[type=checkbox] { accent-color: var(--teal); }
 .gesture-zones > div.highlighted { border-color: var(--marigold); background: #f2a90020; }
 .gesture-zones span { font-size: .7rem; opacity: .7; }
 .gesture-zones strong { font-weight: 600; font-size: .9rem; overflow-wrap: anywhere; }
+.tala-status { display: flex; justify-content: space-between; align-items: baseline; gap: 8px 20px; flex-wrap: wrap; margin: 14px 0 8px; font-size: .8rem; }
+.tala-status span { opacity: .72; }
+.tala-status strong { color: var(--marigold); }
+.tala-cycle { display: flex; flex-wrap: wrap; gap: 8px; }
+.tala-group { flex-basis: 0; min-width: max-content; }
+.tala-group-label { color: var(--teal); font-size: .72rem; font-weight: 600; margin: 0 0 4px 2px; }
+.tala-beats { display: grid; gap: 3px; }
+.tala-beat { background: #201b2d; border: 1px solid #3fa7a044; border-radius: 5px; min-height: 48px; min-width: 32px; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 3px; gap: 2px; }
+.tala-beat span { font-size: .65rem; opacity: .75; }
+.tala-beat strong { font-size: .8rem; font-weight: 500; }
+.tala-beat.start { border-color: #f2a900; }
+.tala-beat.clap { border-color: #3fa7a0; }
+.tala-beat.wave { border-style: dashed; }
+.tala-beat.current { background: var(--marigold); color: var(--ink); border-color: var(--marigold); }
+.tala-beat.current.wave { background: var(--teal); }
+.tala-panel button:disabled { opacity: .5; cursor: default; }

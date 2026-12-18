@@ -90,7 +90,7 @@ function installAudioMock() {
     exponentialRampToValueAtTime(v,t) { this.log.push(["exp",v,t]); }
   });
   const node = () => ({connect(){}, disconnect(){this.disconnected=true;}, gain:param(), frequency:param(), Q:param(),
-    threshold:param(), ratio:param(), setPeriodicWave(){}, start(){}, stop(){this.stopped=true;}});
+    threshold:param(), ratio:param(), setPeriodicWave(){}, start(t){this.startedAt=t;}, stop(t){this.stopped=true;this.stoppedAt=t;}});
   global.AudioContext = class {
     constructor(){ this.currentTime=1; this.gains=[]; this.oscs=[]; this.filters=[]; this.state="running"; contexts.push(this); }
     createGain(){ const n=node(); this.gains.push(n); return n; }
@@ -329,4 +329,115 @@ test("settings zones and deliberate pinch fire only once, never while playing", 
   assert.equal(feed(.6,3),null);
   assert.equal(feed(.2,3.1,true,"raga"),null); // moved zones while pinched
   assert.equal(feed(.2,3.3,true,"raga"),null);
+});
+
+const { TALAS, talaFor, talaBeats } = require("../.test-build/rhythm/talas.js");
+const { TalaTransport, normalizeBpm } = require("../.test-build/rhythm/transport.js");
+const { RhythmEngine } = require("../.test-build/audio/rhythm.js");
+
+test("all tala cycles have correct grouping, bols, and tradition-specific markers", () => {
+  const expected = [[4,4,4,4],[3,3],[4,4],[4,2,2]];
+  assert.equal(TALAS.length,4);
+  TALAS.forEach((tala,i)=>{
+    assert.deepEqual(tala.groups.map(g=>g.beats.length),expected[i]);
+    const beats=talaBeats(tala);
+    assert.equal(beats.filter(b=>b.mark==="start").length,1);
+    assert.equal(beats[0].mark,"start");
+    assert.ok(beats.every(b=>b.syllable && b.stroke));
+  });
+  assert.equal(talaBeats(TALAS[0])[8].mark,"wave");
+  assert.equal(talaBeats(TALAS[0])[12].mark,"clap");
+  assert.equal(talaBeats(TALAS[1])[3].mark,"wave");
+  assert.equal(talaBeats(TALAS[2])[4].mark,"wave");
+  assert.deepEqual(talaBeats(TALAS[3]).map(b=>b.mark),["start","count","count","count","clap","wave","clap","wave"]);
+  assert.equal(talaFor("adi","Hindustani").id,"teentaal");
+  assert.equal(talaFor("dadra","Carnatic").id,"adi");
+  assert.equal(talaFor("dadra","Hindustani").id,"dadra");
+});
+
+test("transport schedules ahead without showing the next beat early or duplicating it", () => {
+  const t=new TalaTransport();
+  t.start(0,60,8);
+  assert.equal(t.position(0),null);
+  assert.deepEqual(t.collect(0),[{index:0,cycle:1,ordinal:0,time:.06}]);
+  assert.deepEqual(t.collect(.01),[]);
+  assert.deepEqual(t.position(.06),{index:0,cycle:1,ordinal:0});
+  assert.equal(t.collect(.95)[0].index,1);
+  assert.equal(t.position(1.04).index,0);
+  assert.equal(t.position(1.06).index,1);
+  const afterGap=t.collect(7.98);
+  assert.equal(afterGap.length,1);
+  assert.equal(afterGap[0].index,0);
+  assert.equal(afterGap[0].cycle,2);
+  assert.equal(t.position(8.07).cycle,2);
+  t.stop();
+  assert.equal(t.position(10),null);
+  assert.deepEqual(t.collect(10),[]);
+});
+
+test("tempo preserves phase and cycle while restart resets the timeline", () => {
+  const t=new TalaTransport();
+  t.start(0,60,6); t.collect(0);
+  t.setTempo(.56,120);
+  assert.equal(t.position(.8).ordinal,0);
+  const event=t.collect(.70)[0];
+  assert.ok(Math.abs(event.time-.81)<1e-9);
+  assert.equal(event.ordinal,1);
+  assert.equal(t.position(.82).ordinal,1);
+  t.start(10,180,16);
+  assert.equal(t.position(10),null);
+  assert.equal(t.collect(10)[0].ordinal,0);
+  assert.equal(normalizeBpm(0),40);
+  assert.equal(normalizeBpm(1000),180);
+  assert.equal(normalizeBpm(NaN),40);
+});
+
+test("rhythm uses audio clock, cancels future strokes on tempo changes and stops cleanly", () => {
+  const mock=installAudioMock(), ctx=new AudioContext();
+  const rhythm=new RhythmEngine(ctx,{}, {tala:TALAS[0],bpm:60,volume:.5,saHz:130});
+  rhythm.setEnabled(true);
+  assert.equal(mock.timers.size,1);
+  assert.equal(rhythm.position(),null);
+  assert.ok(ctx.oscs.length>0);
+  assert.ok(ctx.oscs.every(o=>Math.abs(o.startedAt-1.06)<1e-9));
+  ctx.currentTime=1.07;
+  assert.equal(rhythm.position().index,0);
+  ctx.currentTime=1.98; mock.tick();
+  const future=ctx.oscs.filter(o=>o.startedAt>ctx.currentTime);
+  assert.ok(future.length>0);
+  ctx.currentTime=1.99; rhythm.configure(TALAS[0],120,.2);
+  assert.ok(future.every(o=>Math.abs(o.stoppedAt-2.015)<1e-9));
+  assert.equal(mock.timers.size,1);
+  assert.equal(last(ctx.gains[0].gain)[1],.2);
+  rhythm.configure(TALAS[3],120,.2);
+  assert.equal(rhythm.position(),null);
+  ctx.currentTime=2.06;
+  assert.equal(rhythm.position().index,0);
+  rhythm.setEnabled(false);
+  assert.equal(mock.timers.size,0);
+  assert.equal(rhythm.position(),null);
+  rhythm.dispose();
+  assert.equal(ctx.gains[0].disconnected,true);
+});
+
+test("melody, drone and rhythm can run independently with no leftover timers", async () => {
+  const mock=installAudioMock(), audio=new AudioEngine();
+  audio.configureRhythm(TALAS[1],80,.25);
+  audio.setRhythm(true);
+  await audio.start();
+  assert.equal(mock.timers.size,1);
+  audio.setDrone(true);
+  assert.equal(mock.timers.size,2);
+  audio.play(0,.5);
+  audio.setRhythm(false);
+  assert.equal(mock.timers.size,1);
+  assert.equal(audio.rhythmPosition(),null);
+  audio.setRhythm(true);
+  assert.equal(mock.timers.size,2);
+  audio.stop();
+  assert.equal(mock.timers.size,0);
+  assert.equal(mock.contexts[0].state,"closed");
+  await audio.start();
+  assert.equal(mock.timers.size,0);
+  audio.stop();
 });

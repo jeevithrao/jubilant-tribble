@@ -10,6 +10,9 @@ import { Wiggle, murkiSequence } from "./gamaka";
 import { clamp01, zone, cameraError } from "./gesture";
 import { discreteInterface, HeldNotes, keyIndex, PlayingInterface } from "./play/input";
 import { SwaraSurface } from "./play/SwaraSurface";
+import { TalaPanel } from "./rhythm/TalaPanel";
+import { TalaId, talaFor } from "./rhythm/talas";
+import { BeatPosition } from "./rhythm/transport";
 import { ArmedPinch, ControlRole, expressionTarget, HandPreference, HandRoles, HandSample, SettingsGesture, SettingTarget, settingsTarget, SETTING_LABELS } from "./play/twoHands";
 
 const W = 960, H = 540;
@@ -39,6 +42,11 @@ export default function App() {
   const [droneTuning, setDroneTuning] = useState<DroneTuning>("pa");
   const [droneLevel, setDroneLevel] = useState(55);
   const [droneSpacing, setDroneSpacing] = useState(0.9);
+  const [rhythm, setRhythm] = useState(false);
+  const [talaId, setTalaId] = useState<TalaId>("teentaal");
+  const [bpm, setBpm] = useState(80);
+  const [rhythmLevel, setRhythmLevel] = useState(50);
+  const [beatPosition, setBeatPosition] = useState<BeatPosition | null>(null);
   const [pinch, setPinch] = useState(30);
   const [dual, setDual] = useState(false);
   const [handPreference, setHandPreference] = useState<HandPreference>("auto");
@@ -55,6 +63,7 @@ export default function App() {
   const ragaList = useMemo(() => RAGAS.filter((r) => r.tradition === tradition), [tradition]);
   const raga = ragaList.find((r) => r.id === ragaId) ?? ragaList[0];
   const notes = useMemo(() => ragaNotes(raga), [raga]);
+  const tala = talaFor(talaId, tradition);
   const isDiscrete = discreteInterface(playingInterface);
   const activeIndex = readout.on ? notes.findIndex(n => n.label === readout.label) : -1;
   const droneSwara = { pa: "P", ma: "m", ni: "N", komalNi: "n", sa: "S" } as const;
@@ -62,6 +71,7 @@ export default function App() {
   const dronePattern = DRONE_PATTERNS.find(p => p.id === droneTuning)!;
 
   const audio = useRef(new AudioEngine());
+  const beatRef = useRef<BeatPosition | null>(null);
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const running = useRef(false), runId = useRef(0), cameraId = useRef(0);
@@ -103,6 +113,12 @@ export default function App() {
   useEffect(() => { audio.current.setDroneTuning(droneTuning); }, [droneTuning]);
   useEffect(() => { audio.current.setDroneLevel(droneLevel / 100); }, [droneLevel]);
   useEffect(() => { audio.current.setDroneSpacing(droneSpacing); }, [droneSpacing]);
+  useEffect(() => { if (talaId !== tala.id) setTalaId(tala.id); }, [talaId, tala]);
+  useEffect(() => { audio.current.configureRhythm(tala, bpm, rhythmLevel / 100); }, [tala, bpm, rhythmLevel]);
+  useEffect(() => {
+    audio.current.setRhythm(rhythm && started);
+    if (!rhythm || !started) { beatRef.current = null; setBeatPosition(null); }
+  }, [rhythm, started]);
   useEffect(() => {
     murki.current.seq = []; phase.current = 0; previousSwara.current = null;
     if (discreteInterface(playingRef.current)) { heldNotes.current.clear(); audio.current.play(null); }
@@ -207,6 +223,7 @@ export default function App() {
     raf.current = undefined;
     releaseCamera();
     audio.current.stop();
+    beatRef.current = null;
     history.current = []; lastMurki.current = 0;
     canvas.current?.getContext("2d")?.clearRect(0, 0, W, H);
   }
@@ -328,6 +345,7 @@ export default function App() {
   function stop() {
     dispose(); markTracking(false); setStarted(false); setCameraState("off");
     setReadout({ label: "-", dev: 0, on: false });
+    setBeatPosition(null);
     setStatus("Stopped. Start when you are ready to play.");
   }
 
@@ -511,6 +529,10 @@ export default function App() {
       }
 
       audio.current.play(gate ? cents : null, e.volume);
+      const beat = audio.current.rhythmPosition();
+      if (beat?.ordinal !== beatRef.current?.ordinal || beat?.index !== beatRef.current?.index || beat?.cycle !== beatRef.current?.cycle) {
+        beatRef.current = beat; setBeatPosition(beat);
+      }
 
       // cents readout: deviation from the nearest swara of the raga
       const ni = nearestIndex(r.notes, cents), dev = Math.round(cents - r.notes[ni].cents);
@@ -652,6 +674,10 @@ export default function App() {
         </div>
         {!droneMatches && <p className="tuning-warning">This drone swara is not in {raga.name}'s current scale. Try Pa or Sa only for practice.</p>}
       </details>
+
+      <TalaPanel tala={tala} enabled={rhythm} started={started} bpm={bpm} volume={rhythmLevel}
+        position={beatPosition} onEnabled={setRhythm} onTala={setTalaId} onBpm={setBpm} onVolume={setRhythmLevel}
+        onRestart={() => { audio.current.restartRhythm(); beatRef.current = null; setBeatPosition(null); }} />
 
       {isDiscrete && <SwaraSurface key={`${playingInterface}:${raga.id}`} kind={playingInterface === "wheel" ? "wheel" : "keyboard"}
         notes={notes} active={activeIndex < 0 ? null : activeIndex}

@@ -1,5 +1,8 @@
 import { clamp, DroneTuning, FLUTE_HARMONICS, harmonicWave, hold, melodyFrequency, Register } from "./synthesis";
 import { TanpuraEngine } from "./tanpura";
+import { RhythmEngine } from "./rhythm";
+import { Tala, TALAS } from "../rhythm/talas";
+import { normalizeBpm } from "../rhythm/transport";
 
 export type Voice = "flute" | "pure";
 export { melodyFrequency } from "./synthesis";
@@ -13,6 +16,9 @@ export class AudioEngine {
   private voiceMix: GainNode[] = [];
   private fluteFilter: BiquadFilterNode | null = null;
   private tanpura: TanpuraEngine | null = null;
+  private rhythm: RhythmEngine | null = null;
+  private rhythmOn = false;
+  private rhythmConfig = { tala: TALAS[0] as Tala, bpm: 80, volume: .5 };
   private saHz = 130.81;
   private droneOn = false;
   private droneTuning: DroneTuning = "pa";
@@ -61,7 +67,10 @@ export class AudioEngine {
       saHz: this.saHz, tuning: this.droneTuning, level: this.droneLevel, spacing: this.droneSpacing,
     });
     await ctx.resume();
-    if (this.ctx === ctx) this.tanpura?.setEnabled(this.droneOn);
+    if (this.ctx === ctx) {
+      this.tanpura?.setEnabled(this.droneOn);
+      if (this.rhythmOn) this.setRhythm(true);
+    }
   }
 
   setVoice(voice: Voice) {
@@ -87,6 +96,7 @@ export class AudioEngine {
     if (!Number.isFinite(hz) || hz <= 0) return;
     this.saHz = hz;
     this.tanpura?.setSa(hz);
+    this.rhythm?.setSa(hz);
     if (this.lastCents !== null) this.setPitch(this.lastCents, false);
   }
 
@@ -94,6 +104,21 @@ export class AudioEngine {
   setDroneTuning(tuning: DroneTuning) { this.droneTuning = tuning; this.tanpura?.setTuning(tuning); }
   setDroneLevel(level: number) { this.droneLevel = clamp(level); this.tanpura?.setLevel(this.droneLevel); }
   setDroneSpacing(seconds: number) { this.droneSpacing = clamp(seconds, 0.65, 1.4); this.tanpura?.setSpacing(this.droneSpacing); }
+
+  configureRhythm(tala: Tala, bpm: number, volume: number) {
+    this.rhythmConfig = { tala, bpm: normalizeBpm(bpm), volume: clamp(volume) };
+    this.rhythm?.configure(tala, bpm, volume);
+  }
+
+  setRhythm(on: boolean) {
+    this.rhythmOn = on;
+    if (on && this.ctx && this.master && !this.rhythm)
+      this.rhythm = new RhythmEngine(this.ctx, this.master, { ...this.rhythmConfig, saHz: this.saHz });
+    this.rhythm?.setEnabled(on);
+  }
+
+  rhythmPosition() { return this.rhythm?.position() ?? null; }
+  restartRhythm() { this.rhythm?.restart(); }
 
   private setPitch(cents: number, attack: boolean) {
     if (!this.ctx) return;
@@ -140,6 +165,8 @@ export class AudioEngine {
 
   stop() {
     this.droneOn = false;
+    this.rhythmOn = false;
+    this.rhythm?.dispose(); this.rhythm = null;
     this.tanpura?.dispose(); this.tanpura = null;
     const ctx = this.ctx;
     this.ctx = null;
