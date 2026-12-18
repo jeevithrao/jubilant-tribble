@@ -49,3 +49,13 @@ CP2 (v0.3.0) adds the advanced synthesized tanpura, controllable drone pattern a
 The wheel and keyboard support physical keys **A S D F G H J K** mapped to the current raga's ascending notes; shorter ragas leave unused keys silent. Hold a key to sustain, release to stop or restore the previous held key. The keyboard and wheel are monophonic, and gesture gamaka is only available in camera mode. You can still use keyboard Tab and hold Space/Enter on a focused note.
 
 Switching playing interfaces releases all held notes and clears the pitch trail; leaving camera mode also shuts off the camera. Returning to camera mode requires clicking Enable/retry camera. The audio and drone continue across interface changes. Browser blur, pointer cancellation and raga changes clear discrete notes. Automated tests cover mapping, priority and reset; physical input/browser usability still needs manual verification.
+
+## Two-hand camera controls (CP4, v0.5.0)
+
+The camera supports single-hand (default) and two-hand layouts. Choose the physical playing hand (Left or Right), or Auto to lock the first confidently recognized hand. If your webcam labels appear reversed, use **Swap detected labels**. Auto can select a new hand after both have been absent for roughly 0.6 seconds. Reopen the playing hand before pinching when starting, changing roles or recovering from tracking loss.
+
+- **Expression:** the playing hand pinches and selects pitch. The other hand controls volume vertically; its deliberate pinch enables a bounded ±50-cent horizontal bend in glide/free pitch only. Swara practice remains exact. When the control hand disappears, volume smoothly falls back to the playing hand and pitch bend returns to zero.
+- **Settings:** keep the playing hand open (melody released). Move the control hand into the marked Raga, Sa or Pitch mode zone, open and hold, then pinch to cycle once. Reopen before the next change. Controls never intentionally change settings while a melody note is gated on.
+- Only the assigned playing hand can start notes; reordered detections, low-confidence labels, approximate spatial swap detection and lost-hand rearming guard against accidental role transfers. Swara keyboard, wheel and freehand work as before.
+
+The multi-hand assignment and gesture thresholds are software-tested with simulated landmarks/hand samples, not real camera footage; actual accuracy, handedness and latency still require hardware calibration.

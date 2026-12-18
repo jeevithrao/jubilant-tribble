@@ -1,4 +1,5 @@
-import { FilesetResolver, HandLandmarker, NormalizedLandmark } from "@mediapipe/tasks-vision";
+import { FilesetResolver, HandLandmarker, NormalizedLandmark, HandLandmarkerResult } from "@mediapipe/tasks-vision";
+import { HandSample, physicalSide } from "./play/twoHands";
 
 export type TrackerSession = { tracker: HandLandmarker; delegate: "GPU" | "CPU" };
 export async function createTracker(preferCpu = false): Promise<TrackerSession> {
@@ -7,7 +8,7 @@ export async function createTracker(preferCpu = false): Promise<TrackerSession> 
   const create = (delegate: "GPU" | "CPU") => HandLandmarker.createFromOptions(fileset, {
     baseOptions: { modelAssetPath, delegate },
     runningMode: "VIDEO",
-    numHands: 1,
+    numHands: 2,
     minHandDetectionConfidence: 0.5,
     minHandPresenceConfidence: 0.5,
     minTrackingConfidence: 0.5,
@@ -30,4 +31,16 @@ export function readHand(lm: NormalizedLandmark[]) {
     y: (lm[4].y + lm[8].y) / 2,
     ratio: palm > 0.0001 ? dist(lm[4], lm[8]) / palm : Infinity,
   };
+}
+
+/** Raw model handedness is kept separate from the mirrored display coordinates. */
+export function readHands(result: HandLandmarkerResult, swap: boolean): HandSample[] {
+  return result.landmarks.flatMap((lm, i) => {
+    if (lm.length < 21 || !lm.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) return [];
+    const h = readHand(lm);
+    const category = (result.handedness ?? result.handednesses)?.[i]?.[0];
+    const confidence = Number.isFinite(category?.score) ? category.score : 0;
+    return [{ ...h, palmX: 1 - lm[9].x, palmY: lm[9].y,
+      side: physicalSide(category?.categoryName || category?.displayName, confidence, swap), confidence }];
+  });
 }

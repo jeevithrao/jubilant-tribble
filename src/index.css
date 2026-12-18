@@ -57,3 +57,9 @@ input[type=range], input[type=checkbox] { accent-color: var(--teal); }
 .surface-hint { color: var(--ivory); opacity: .72; font-size: .9rem; margin: 12px 0 2px; text-align: center; }
 .swara-key:disabled { cursor: default; opacity: .6; }
 @media(max-width:460px) { .note-surface { padding: 12px 8px 6px; } .keyboard-board { min-height: 115px; } .swara-cents { font-size: .62rem; } }
+.gesture-help { font-size: .85rem; line-height: 1.5; opacity: .82; margin: 10px 0 0; }
+.gesture-zones { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; margin-top: 10px; }
+.gesture-zones > div { display: flex; flex-direction: column; gap: 2px; text-align: center; background: #201b2d; border: 1px solid #3fa7a065; padding: 7px 3px; border-radius: 6px; }
+.gesture-zones > div.highlighted { border-color: var(--marigold); background: #f2a90020; }
+.gesture-zones span { font-size: .7rem; opacity: .7; }
+.gesture-zones strong { font-weight: 600; font-size: .9rem; overflow-wrap: anywhere; }

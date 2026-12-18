@@ -247,3 +247,86 @@ test("invalid note input and source reset cannot retain a stale sounding note", 
   notes.release("key"); assert.equal(notes.current,null);
   notes.hold("bad",NaN,6); assert.equal(notes.current,null);
 });
+
+const { HandRoles, ArmedPinch, physicalSide, expressionTarget, settingsTarget, SettingsGesture } = require("../.test-build/play/twoHands.js");
+const hand = (side, x, y=.5, ratio=.6, confidence=.95) => ({side,x,y,palmX:x,palmY:y,ratio,confidence});
+test("hand labels are confidence-gated and manually swappable", () => {
+  assert.equal(physicalSide("Left",.9,false),"Left");
+  assert.equal(physicalSide("Left",.9,true),"Right");
+  assert.equal(physicalSide("Right",.6,false),null);
+  assert.equal(physicalSide(undefined,1,false),null);
+});
+test("explicit hand roles survive reordered detections and missing playing hand", () => {
+  const roles=new HandRoles(), right=hand("Right",.75), left=hand("Left",.25);
+  let result=roles.select([left,right],"Right",true,1);
+  assert.equal(result.primary,right); assert.equal(result.control,left);
+  result=roles.select([right,left],"Right",true,1.1);
+  assert.equal(result.primary,right); assert.equal(result.control,left);
+  result=roles.select([left],"Right",true,1.2);
+  assert.equal(result.primary,null); assert.equal(result.control,left);
+  result=roles.select([right],"Right",true,1.3);
+  assert.equal(result.primary,right); assert.equal(result.control,null);
+});
+test("auto assignment locks playing side until all hands are absent", () => {
+  const roles=new HandRoles(), right=hand("Right",.75,.5,.6,.99), left=hand("Left",.25);
+  assert.equal(roles.select([left,right],"auto",true,1).primary,right);
+  assert.equal(roles.select([left],"auto",true,1.3).primary,null);
+  assert.equal(roles.select([],"auto",true,1.4).locked,"Right");
+  assert.equal(roles.select([],"auto",true,2).locked,null);
+  assert.equal(roles.select([left],"auto",true,2.1).primary,left);
+});
+test("hand label swaps and ambiguous duplicates fail closed instead of taking control hand", () => {
+  const roles=new HandRoles(), right=hand("Right",.75), left=hand("Left",.25);
+  roles.select([right,left],"Right",true,1);
+  const swapped=roles.select([hand("Left",.75),hand("Right",.25)],"Right",true,1.1);
+  assert.equal(swapped.primary,null); assert.equal(swapped.control,null);
+  assert.equal(roles.select([right,left],"Right",true,1.2).primary,right);
+  const fresh=new HandRoles();
+  assert.equal(fresh.select([hand("Right",.3),hand("Right",.7)],"Right",true,1).primary,null);
+});
+test("single-hand mode works without a secondary hand and rearm requires reopening", () => {
+  const roles=new HandRoles();
+  const left=hand("Left",.3);
+  assert.equal(roles.select([left],"Left",false,1).primary,left);
+  assert.equal(roles.select([left],"Left",false,1).control,null);
+  const pinch=new ArmedPinch();
+  assert.equal(pinch.feed(.2,.3),false);
+  assert.equal(pinch.feed(.6,.3),false);
+  assert.equal(pinch.feed(.2,.3),true);
+  assert.equal(pinch.feed(.4,.3),true);
+  pinch.reset();
+  assert.equal(pinch.feed(.2,.3),false);
+  pinch.feed(.6,.3);
+  assert.equal(pinch.feed(.2,.3),true);
+  assert.equal(pinch.feed(Infinity,.3),false);
+});
+test("secondary-hand dynamics keep exact swaras and fallback to primary volume", () => {
+  assert.equal(expressionTarget(.25,null,true,"free").volume,.75);
+  assert.equal(expressionTarget(.25,null,true,"free").bend,0);
+  const h=hand("Left",.8,.15);
+  assert.equal(expressionTarget(.75,h,true,"glide").volume,1);
+  assert.ok(Math.abs(expressionTarget(.75,h,true,"glide").bend-50)<1e-9);
+  assert.equal(expressionTarget(.75,h,true,"swara").bend,0);
+  assert.equal(expressionTarget(.75,h,false,"free").bend,0);
+});
+test("settings zones and deliberate pinch fire only once, never while playing", () => {
+  assert.equal(settingsTarget(.1),"raga");
+  assert.equal(settingsTarget(.5),"sa");
+  assert.equal(settingsTarget(.9),"mode");
+  const g=new SettingsGesture();
+  const feed=(ratio,t,allowed=true,target="sa")=>g.feed(target,ratio,allowed,t,.3);
+  assert.equal(feed(.2,1),null); // already pinched, not armed
+  assert.equal(feed(.6,1.1),null);
+  assert.equal(feed(.6,1.3),null);
+  assert.equal(feed(.2,1.4),null);
+  assert.equal(feed(.2,1.51),"sa");
+  assert.equal(feed(.2,2.1),null); // holding cannot repeat
+  assert.equal(feed(.6,2.2),null);
+  assert.equal(feed(.6,2.4),null);
+  assert.equal(feed(.2,2.5,false),null);
+  assert.equal(feed(.2,2.7,true),null); // reopen required
+  assert.equal(feed(.6,2.8),null);
+  assert.equal(feed(.6,3),null);
+  assert.equal(feed(.2,3.1,true,"raga"),null); // moved zones while pinched
+  assert.equal(feed(.2,3.3,true,"raga"),null);
+});

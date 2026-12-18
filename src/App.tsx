@@ -4,12 +4,13 @@ import { RAGAS, SA_NAMES, Tradition } from "./music/ragas";
 import { resolve, saFrequency, nearestIndex, PitchMode, ragaNotes } from "./music/engine";
 import { AudioEngine, Voice, Register, DroneTuning, melodyFrequency } from "./audio/audio";
 import { DRONE_PATTERNS } from "./audio/synthesis";
-import { createTracker, readHand } from "./hands";
+import { createTracker, readHands } from "./hands";
 import { OneEuro } from "./filter";
 import { Wiggle, murkiSequence } from "./gamaka";
-import { clamp01, zone, pinchGate, cameraError } from "./gesture";
+import { clamp01, zone, cameraError } from "./gesture";
 import { discreteInterface, HeldNotes, keyIndex, PlayingInterface } from "./play/input";
 import { SwaraSurface } from "./play/SwaraSurface";
+import { ArmedPinch, ControlRole, expressionTarget, HandPreference, HandRoles, HandSample, SettingsGesture, SettingTarget, settingsTarget, SETTING_LABELS } from "./play/twoHands";
 
 const W = 960, H = 540;
 // Active zone (fraction of camera view): keep your hand inside this box to reach the full range.
@@ -39,6 +40,12 @@ export default function App() {
   const [droneLevel, setDroneLevel] = useState(55);
   const [droneSpacing, setDroneSpacing] = useState(0.9);
   const [pinch, setPinch] = useState(30);
+  const [dual, setDual] = useState(false);
+  const [handPreference, setHandPreference] = useState<HandPreference>("auto");
+  const [swapHands, setSwapHands] = useState(false);
+  const [controlRole, setControlRole] = useState<ControlRole>("expression");
+  const [handInfo, setHandInfo] = useState("");
+  const [selectedSetting, setSelectedSetting] = useState<SettingTarget | null>(null);
   const [gamaka, setGamaka] = useState(false);
   const [cameraState, setCameraState] = useState<"off" | "requesting" | "loading" | "ready" | "error">("off");
   const [tracking, setTracking] = useState(false);
@@ -65,6 +72,14 @@ export default function App() {
   const activePointer = useRef<number | null>(null);
   const lastVideoTime = useRef(-1), lastHandTime = useRef(0);
   const trackingRef = useRef(false);
+  const handRoles = useRef(new HandRoles());
+  const melodyPinch = useRef(new ArmedPinch()), controlPinch = useRef(new ArmedPinch());
+  const settingGesture = useRef(new SettingsGesture());
+  const controlSample = useRef<HandSample | null>(null);
+  const controlBend = useRef(false);
+  const controlX = useRef(new OneEuro()), controlY = useRef(new OneEuro());
+  const expression = useRef({ volume: .5, bend: 0, gate: false });
+  const infoRef = useRef(""), settingRef = useRef<SettingTarget | null>(null);
   const input = useRef({ x: 0.5, y: 0.5, gate: false, source: "none" as "none" | "hand" | "pointer" });
   const fx = useRef(new OneEuro()), fy = useRef(new OneEuro()), gateRef = useRef(false);
   const wiggle = useRef(new Wiggle()), orn = useRef({ depth: 0, hz: 0 }), phase = useRef(0);
@@ -74,7 +89,8 @@ export default function App() {
   const ragaRef = useRef(raga); ragaRef.current = raga;
   const playingRef = useRef<PlayingInterface>(playingInterface);
   const heldNotes = useRef(new HeldNotes());
-  const opts = useRef({ mode, gamaka, trail, pinch }); opts.current = { mode, gamaka, trail, pinch };
+  const opts = useRef({ mode, gamaka, trail, pinch, dual, handPreference, swapHands, controlRole });
+  opts.current = { mode, gamaka, trail, pinch, dual, handPreference, swapHands, controlRole };
   const previousSwara = useRef<{ raga: string; mode: PitchMode; index: number } | null>(null);
   const lastMurki = useRef(0);
 
@@ -92,8 +108,28 @@ export default function App() {
     if (discreteInterface(playingRef.current)) { heldNotes.current.clear(); audio.current.play(null); }
   }, [raga.id, mode, gamaka]);
 
-  function resetInput() {
+  useEffect(() => {
+    resetInput(); markTracking(false);
+  }, [dual, handPreference, swapHands, controlRole]);
+
+  function reportHands(message: string, target: SettingTarget | null = null) {
+    if (infoRef.current !== message) { infoRef.current = message; setHandInfo(message); }
+    if (settingRef.current !== target) { settingRef.current = target; setSelectedSetting(target); }
+  }
+
+  function resetControl() {
+    controlPinch.current.reset(); settingGesture.current.reset();
+    controlX.current.reset(); controlY.current.reset();
+    controlSample.current = null; controlBend.current = false;
+  }
+
+  function resetInput(preserveRoles = false) {
     heldNotes.current.clear();
+    if (!preserveRoles) handRoles.current.reset();
+    melodyPinch.current.reset();
+    resetControl();
+    expression.current = { volume: .5, bend: 0, gate: false };
+    reportHands("");
     input.current = { ...input.current, gate: false, source: "none" };
     activePointer.current = null;
     fx.current.reset(); fy.current.reset(); wiggle.current.reset();
@@ -101,6 +137,18 @@ export default function App() {
     orn.current = { depth: 0, hz: 0 }; flick.current = false; phase.current = 0;
     murki.current = { start: 0, seq: [] }; previousSwara.current = null;
     audio.current.play(null);
+  }
+
+  function cycleSetting(target: SettingTarget) {
+    if (target === "raga") {
+      const list = RAGAS.filter(item => item.tradition === ragaRef.current.tradition);
+      setRagaId(id => list[(list.findIndex(item => item.id === id) + 1) % list.length].id);
+    } else if (target === "sa") setSa(i => (i + 1) % SA_NAMES.length);
+    else setMode(current => {
+      const modes: PitchMode[] = ["swara", "glide", "free"];
+      return modes[(modes.indexOf(current) + 1) % modes.length];
+    });
+    setStatus(`Control hand: changed ${SETTING_LABELS[target]}. Open your fingers before the next change.`);
   }
 
   function updateDirectAudio() {
@@ -245,7 +293,7 @@ export default function App() {
       if (!valid()) { result.tracker.close(); return; }
       trackerRef.current = result.tracker; delegateRef.current = result.delegate;
       setCameraState("ready");
-      setStatus(`Hand tracking ready (${result.delegate}). Pinch to play; open fingers to release.`);
+      setStatus(`Hand tracking ready (${result.delegate}). Open fingers to arm, then pinch to play. Release to stop.`);
     } catch (error) {
       if (!valid()) return;
       console.error("Hand tracker initialization failed.", error);
@@ -299,18 +347,46 @@ export default function App() {
         lastVideoTime.current = v.currentTime;
         try {
           const res = tracker.detectForVideo(v, performance.now());
-          if (res.landmarks.length && activePointer.current === null && !document.hidden && document.hasFocus()) {
-            const h = readHand(res.landmarks[0]);
-            lastHandTime.current = now; markTracking(true);
-            gateRef.current = pinchGate(h.ratio, gateRef.current, opts.current.pinch / 100);
-            const sx = zone(fx.current.filter(h.x, now), ZX0, ZX1), sy = zone(fy.current.filter(h.y, now), ZY0, ZY1);
-            orn.current = wiggle.current.feed(zone(h.x, ZX0, ZX1), sx, now);
-            const vy = prevY.current.t ? (sy - prevY.current.v) / Math.max(now - prevY.current.t, 1e-3) : 0;
-            prevY.current = { v: sy, t: now };
-            flick.current = vy < -1.6;
-            input.current = { x: sx, y: sy, gate: gateRef.current, source: "hand" };
+          if (activePointer.current === null && !document.hidden && document.hasFocus()) {
+            const o = opts.current;
+            const roles = handRoles.current.select(readHands(res, o.swapHands), o.handPreference, o.dual, now);
+            const primary = roles.primary, control = roles.control;
+            if (primary) {
+              lastHandTime.current = now; markTracking(true);
+              gateRef.current = melodyPinch.current.feed(primary.ratio, o.pinch / 100);
+              const sx = zone(fx.current.filter(primary.x, now), ZX0, ZX1), sy = zone(fy.current.filter(primary.y, now), ZY0, ZY1);
+              orn.current = wiggle.current.feed(zone(primary.x, ZX0, ZX1), sx, now);
+              const vy = prevY.current.t ? (sy - prevY.current.v) / Math.max(now - prevY.current.t, 1e-3) : 0;
+              prevY.current = { v: sy, t: now };
+              flick.current = vy < -1.6;
+              input.current = { x: sx, y: sy, gate: gateRef.current, source: "hand" };
+              if (o.dual && control) {
+                const h = { ...control, palmX: controlX.current.filter(control.palmX, now), palmY: controlY.current.filter(control.palmY, now) };
+                controlSample.current = h;
+                if (o.controlRole === "expression") {
+                  controlBend.current = controlPinch.current.feed(control.ratio, o.pinch / 100);
+                  settingGesture.current.reset();
+                  reportHands(`Playing: ${primary.side ?? "hand"} · Control: ${control.side ?? "hand"}`);
+                } else {
+                  controlBend.current = false;
+                  const target = settingsTarget(h.palmX);
+                  const action = settingGesture.current.feed(target, control.ratio,
+                    !gateRef.current && primary.ratio > o.pinch / 100 + .15, now, o.pinch / 100);
+                  if (action) cycleSetting(action);
+                  reportHands(`Playing: ${primary.side ?? "hand"} · Control: ${control.side ?? "hand"}`, target);
+                }
+              } else {
+                resetControl();
+                reportHands(`Playing: ${primary.side ?? "hand"}${o.dual ? " · Control hand not detected; single-hand fallback" : ""}`);
+              }
+            } else {
+              if (input.current.source === "hand") resetInput(true);
+              else { melodyPinch.current.reset(); resetControl(); }
+              markTracking(false);
+              reportHands(roles.locked ? `Show your ${roles.locked.toLowerCase()} playing hand` : "Show your playing hand");
+            }
           } else if (input.current.source === "hand") {
-            resetInput(); markTracking(false);
+            resetInput(true); markTracking(false);
           } else markTracking(false);
         } catch (error) {
           console.error("Hand tracker runtime failed.", error);
@@ -326,7 +402,8 @@ export default function App() {
         }
       }
       if (input.current.source === "hand" && now - lastHandTime.current > 0.25) {
-        resetInput(); markTracking(false);
+        resetInput(true); markTracking(false);
+        reportHands("Hand tracking paused; reopen your playing hand to resume.");
       }
       if (input.current.source !== "hand") orn.current = { depth: 0, hz: 0 };
 
@@ -358,7 +435,21 @@ export default function App() {
         cents += (f < 5.5 ? 24 : 48) * orn.current.depth * Math.sin(phase.current);
       }
 
-      cents = Math.max(0, Math.min(1200, cents));
+      // Secondary-hand expression is independent of the primary pitch cursor.
+      // The bend is opt-in and never changes exact swara-practice notes.
+      const second = !discrete && input.current.source === "hand" && o.dual && o.controlRole === "expression" ? controlSample.current : null;
+      const target = expressionTarget(y, second, controlBend.current, pitchMode);
+      const e = expression.current;
+      const alpha = 1 - Math.exp(-dt / .075);
+      if (!gate || !e.gate || input.current.source !== "hand") {
+        e.volume = target.volume; e.bend = gate ? target.bend : 0;
+      } else {
+        e.volume += (target.volume - e.volume) * alpha;
+        e.bend += (target.bend - e.bend) * alpha;
+      }
+      e.gate = gate;
+      if (pitchMode === "swara") e.bend = 0;
+      cents = Math.max(0, Math.min(1200, cents + e.bend));
 
       // Pitch trail remains available even during discrete playback.
       const hist = history.current;
@@ -402,9 +493,24 @@ export default function App() {
       ctx.beginPath(); ctx.arc(padX + x * span, (z.y0 + y * (z.y1 - z.y0)) * H, gate ? 18 : 10, 0, Math.PI * 2);
       ctx.fillStyle = "#f2a900"; ctx.strokeStyle = "#f2a900"; ctx.lineWidth = 3;
       if (gate) ctx.fill(); else ctx.stroke();
+      if (playingRef.current === "gesture" && o.dual && o.controlRole === "settings") {
+        ctx.strokeStyle = "rgba(63,167,160,0.5)"; ctx.lineWidth = 1; ctx.setLineDash([5,5]);
+        for (const fraction of [1/3,2/3]) { ctx.beginPath(); ctx.moveTo(fraction*W, 0); ctx.lineTo(fraction*W,H); ctx.stroke(); }
+        ctx.setLineDash([]);
+        ctx.font = "18px system-ui"; ctx.textAlign = "center"; ctx.fillStyle = "#efe6d2";
+        for (const [i,text] of ["Raga","Sa","Pitch mode"].entries()) ctx.fillText(text,(i+.5)*W/3,25);
+      }
+      if (playingRef.current === "gesture" && o.dual && controlSample.current) {
+        const h = controlSample.current;
+        const cx = clamp01(h.palmX) * W, cy = clamp01(h.palmY) * H;
+        ctx.beginPath(); ctx.arc(cx, cy, 16, 0, Math.PI * 2);
+        ctx.strokeStyle = "#3fa7a0"; ctx.lineWidth = 3; ctx.stroke();
+        ctx.fillStyle = "#3fa7a0"; ctx.font = "18px system-ui"; ctx.textAlign = "center";
+        ctx.fillText(o.controlRole === "settings" ? "Control" : "Expression", cx, Math.max(20, cy - 24));
+      }
       }
 
-      audio.current.play(gate ? cents : null, 1 - y);
+      audio.current.play(gate ? cents : null, e.volume);
 
       // cents readout: deviation from the nearest swara of the raga
       const ni = nearestIndex(r.notes, cents), dev = Math.round(cents - r.notes[ni].cents);
@@ -497,6 +603,37 @@ export default function App() {
         </>}
       </div>
 
+      {playingInterface === "gesture" && <details className="sound-settings gesture-settings" open>
+        <summary>Hand controls <span>{dual ? "Two-hand" : "Single-hand"}</span></summary>
+        <div className="sound-controls">
+          <label>Hand layout
+            <select value={dual ? "dual" : "single"} onChange={e => setDual(e.target.value === "dual")}>
+              <option value="single">Single hand</option><option value="dual">Two hands</option>
+            </select>
+          </label>
+          <label>Playing hand
+            <select value={handPreference} onChange={e => setHandPreference(e.target.value as HandPreference)}>
+              <option value="auto">Auto (lock first hand)</option><option value="Right">Right</option><option value="Left">Left</option>
+            </select>
+          </label>
+          {dual && <label>Control hand function
+            <select value={controlRole} onChange={e => setControlRole(e.target.value as ControlRole)}>
+              <option value="expression">Volume &amp; pitch bend</option><option value="settings">Raga, Sa &amp; pitch mode</option>
+            </select>
+          </label>}
+          <label className="check"><input type="checkbox" checked={swapHands} onChange={e => setSwapHands(e.target.checked)}/> Swap detected labels</label>
+        </div>
+        {dual && <p className="gesture-help">{controlRole === "expression"
+          ? "Move the control hand up/down for volume. Pinch it and move left/right to bend pitch in glide or free mode."
+          : "Release the melody. Move the open control hand over a setting, then pinch once to cycle it."}</p>}
+        {dual && controlRole === "settings" && <div className="gesture-zones" aria-label="Control-hand settings zones">
+          {(["raga","sa","mode"] as SettingTarget[]).map(target => <div key={target} className={selectedSetting === target ? "highlighted" : ""}>
+            <span>{SETTING_LABELS[target]}</span><strong>{target === "raga" ? raga.name : target === "sa" ? SA_NAMES[sa] : mode}</strong>
+          </div>)}
+        </div>}
+        {cameraState === "ready" && <p className="gesture-help" role="status">{handInfo || "Show your playing hand; open fingers to arm."}</p>}
+      </details>}
+
       <details className="sound-settings" open>
         <summary>Tanpura &amp; tuning <span>{drone ? dronePattern.name : "Off"}</span></summary>
         <div className="sound-controls">
@@ -531,7 +668,7 @@ export default function App() {
         </div>
       </div>
       <p role="status" className="status">{status}</p>
-      {cameraState === "ready" && <p className="status">{tracking ? "Hand detected" : "Show one hand inside the frame"}</p>}
+      {cameraState === "ready" && !tracking && <p className="status">Open your playing hand inside the camera frame.</p>}
       {!isDiscrete && <p className="status">Practice: move horizontally between swaras, higher for louder notes. Swara practice keeps notes steady; use glide or free pitch for expressive movement.</p>}
     </main>
   );
