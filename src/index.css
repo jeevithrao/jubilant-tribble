@@ -19,3 +19,8 @@ canvas { width: 100%; height: auto; display: block; touch-action: none; cursor: 
 .meter { position: relative; width: 160px; height: 4px; margin-top: 6px; background: rgba(239,230,210,.25); border-radius: 2px; }
 .meter::before { content: ""; position: absolute; left: 50%; top: -3px; width: 2px; height: 10px; background: var(--teal); }
 .meter i { position: absolute; top: -4px; width: 10px; height: 12px; margin-left: -5px; border-radius: 3px; background: var(--marigold); }
+.stage video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; opacity: .72; transform: scaleX(-1); pointer-events: none; }
+.stage canvas { position: relative; }
+.readout { pointer-events: none; text-shadow: 0 1px 4px #1d1426; }
+button.secondary { color: var(--ivory); background: var(--panel); border-color: var(--teal); }
+input[type=range], input[type=checkbox] { accent-color: var(--teal); }

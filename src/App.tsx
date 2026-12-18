@@ -1,16 +1,16 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HandLandmarker } from "@mediapipe/tasks-vision";
 import { RAGAS, SA_NAMES, Tradition } from "./music/ragas";
-import { resolve, saFrequency, nearestIndex } from "./music/engine";
-import { AudioEngine } from "./audio/audio";
+import { resolve, saFrequency, nearestIndex, PitchMode } from "./music/engine";
+import { AudioEngine, Voice } from "./audio/audio";
 import { createTracker, readHand } from "./hands";
 import { OneEuro } from "./filter";
 import { Wiggle, murkiSequence } from "./gamaka";
+import { clamp01, zone, pinchGate, cameraError } from "./gesture";
 
 const W = 960, H = 540;
 // Active zone (fraction of camera view): keep your hand inside this box to reach the full range.
 const ZX0 = 0.2, ZX1 = 0.8, ZY0 = 0.15, ZY1 = 0.85;
-const zone = (v: number, a: number, b: number) => Math.min(Math.max((v - a) / (b - a), 0), 1);
 const TRAIL_SECS = 5, TR_TOP = 60, TR_BOT = H - 110, MURKI_STEP = 0.07;
 
 export default function App() {
@@ -20,17 +20,30 @@ export default function App() {
   const [ragaId, setRagaId] = useState("yaman");
   const [sa, setSa] = useState(2); // D
   const [drone, setDrone] = useState(true);
-  const [free, setFree] = useState(false);
-  const [gamaka, setGamaka] = useState(true);
+  const [mode, setMode] = useState<PitchMode>("swara");
+  const [voice, setVoice] = useState<Voice>("flute");
+  const [volume, setVolume] = useState(65);
+  const [pinch, setPinch] = useState(30);
+  const [gamaka, setGamaka] = useState(false);
+  const [cameraState, setCameraState] = useState<"off" | "requesting" | "loading" | "ready" | "error">("off");
+  const [tracking, setTracking] = useState(false);
   const [trail, setTrail] = useState(true);
   const [readout, setReadout] = useState({ label: "-", dev: 0, on: false });
 
   const ragaList = useMemo(() => RAGAS.filter((r) => r.tradition === tradition), [tradition]);
-  const raga = RAGAS.find((r) => r.id === ragaId) ?? ragaList[0];
+  const raga = ragaList.find((r) => r.id === ragaId) ?? ragaList[0];
 
   const audio = useRef(new AudioEngine());
   const video = useRef<HTMLVideoElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
+  const running = useRef(false), runId = useRef(0), cameraId = useRef(0);
+  const raf = useRef<number | undefined>();
+  const streamRef = useRef<MediaStream | null>(null);
+  const trackerRef = useRef<HandLandmarker | null>(null);
+  const delegateRef = useRef<"GPU" | "CPU" | null>(null);
+  const activePointer = useRef<number | null>(null);
+  const lastVideoTime = useRef(-1), lastHandTime = useRef(0);
+  const trackingRef = useRef(false);
   const input = useRef({ x: 0.5, y: 0.5, gate: false, source: "none" as "none" | "hand" | "pointer" });
   const fx = useRef(new OneEuro()), fy = useRef(new OneEuro()), gateRef = useRef(false);
   const wiggle = useRef(new Wiggle()), orn = useRef({ depth: 0, hz: 0 }), phase = useRef(0);
@@ -38,75 +51,229 @@ export default function App() {
   const murki = useRef({ start: 0, seq: [] as number[] });
   const history = useRef<{ t: number; c: number | null }[]>([]);
   const ragaRef = useRef(raga); ragaRef.current = raga;
-  const opts = useRef({ free, gamaka, trail }); opts.current = { free, gamaka, trail };
+  const opts = useRef({ mode, gamaka, trail, pinch }); opts.current = { mode, gamaka, trail, pinch };
+  const previousSwara = useRef<{ raga: string; mode: PitchMode; index: number } | null>(null);
+  const lastMurki = useRef(0);
 
   useEffect(() => { if (!ragaList.some((r) => r.id === ragaId)) setRagaId(ragaList[0].id); }, [ragaList, ragaId]);
   useEffect(() => { audio.current.setSa(saFrequency(sa)); }, [sa, started]);
   useEffect(() => { audio.current.setDrone(drone && started); }, [drone, started]);
+  useEffect(() => { audio.current.setVoice(voice); }, [voice]);
+  useEffect(() => { audio.current.setMasterVolume(volume / 100); }, [volume]);
+  useEffect(() => { murki.current.seq = []; phase.current = 0; previousSwara.current = null; }, [raga.id, mode, gamaka]);
 
-  async function start() {
-    audio.current.start();
-    setStarted(true);
-    setStatus("Loading hand tracker...");
-    let tracker: HandLandmarker | null = null;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: W, height: H } });
-      video.current!.srcObject = stream;
-      await video.current!.play();
-      tracker = await createTracker();
-      setStatus("Pinch to sound. Wobble your hand slightly for andolan / gamak; flick it upward for a murki.");
-    } catch {
-      setStatus("Camera or tracker unavailable. You can still play by holding the mouse down on the stage.");
-    }
-    loop(tracker);
+  function resetInput() {
+    input.current = { ...input.current, gate: false, source: "none" };
+    activePointer.current = null;
+    fx.current.reset(); fy.current.reset(); wiggle.current.reset();
+    prevY.current = { v: 0, t: 0 }; gateRef.current = false;
+    orn.current = { depth: 0, hz: 0 }; flick.current = false; phase.current = 0;
+    murki.current = { start: 0, seq: [] }; previousSwara.current = null;
+    audio.current.play(null);
   }
 
-  function loop(tracker: HandLandmarker | null) {
-    const ctx = canvas.current!.getContext("2d")!;
+  function markTracking(on: boolean) {
+    if (trackingRef.current !== on) { trackingRef.current = on; setTracking(on); }
+  }
+
+  function releaseCamera() {
+    cameraId.current++;
+    const tracker = trackerRef.current;
+    trackerRef.current = null; delegateRef.current = null;
+    if (tracker) { try { tracker.close(); } catch (error) { console.warn(error); } }
+    streamRef.current?.getTracks().forEach(t => t.stop());
+    streamRef.current = null;
+    if (video.current) { video.current.pause(); video.current.srcObject = null; }
+    lastVideoTime.current = -1; lastHandTime.current = 0;
+    resetInput();
+  }
+
+  function dispose() {
+    running.current = false; runId.current++;
+    if (raf.current !== undefined) cancelAnimationFrame(raf.current);
+    raf.current = undefined;
+    releaseCamera();
+    audio.current.stop();
+    history.current = []; lastMurki.current = 0;
+    canvas.current?.getContext("2d")?.clearRect(0, 0, W, H);
+  }
+
+  useEffect(() => {
+    const release = () => { if (document.hidden || !document.hasFocus()) resetInput(); };
+    document.addEventListener("visibilitychange", release);
+    window.addEventListener("blur", release);
+    return () => {
+      document.removeEventListener("visibilitychange", release);
+      window.removeEventListener("blur", release);
+      dispose();
+    };
+  }, []);
+
+  function stopCamera() {
+    releaseCamera(); markTracking(false); setCameraState("off");
+    setStatus("Camera off. Hold the mouse or touch the stage to play.");
+  }
+
+  async function startCamera() {
+    releaseCamera(); markTracking(false);
+    const id = cameraId.current;
+    const valid = () => running.current && cameraId.current === id;
+    setCameraState("requesting"); setStatus("Waiting for camera permission…");
+    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+      setCameraState("error");
+      setStatus("Camera requires HTTPS or localhost. Open the local Vite URL in Chrome or Edge.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: "user", width: { ideal: W }, height: { ideal: H } }
+      });
+      if (!valid()) { stream.getTracks().forEach(t => t.stop()); return; }
+      streamRef.current = stream;
+      const v = video.current!;
+      v.srcObject = stream;
+      await v.play();
+      if (!valid()) return;
+      stream.getVideoTracks().forEach(t => t.addEventListener("ended", () => {
+        if (!valid()) return;
+        releaseCamera(); markTracking(false); setCameraState("error");
+        setStatus("Camera disconnected. Reconnect it and retry, or use the stage with your mouse.");
+      }, { once: true }));
+    } catch (error) {
+      if (!valid()) return;
+      console.warn("Camera startup failed.", error);
+      releaseCamera(); setCameraState("error"); setStatus(cameraError(error));
+      return;
+    }
+    await activateTracker(id);
+  }
+
+  async function activateTracker(id: number, preferCpu = false) {
+    const valid = () => running.current && cameraId.current === id;
+    if (!valid()) return;
+    setCameraState("loading");
+    setStatus(preferCpu ? "GPU tracking failed. Switching to CPU…" : "Camera on. Loading hand tracker (the first model download needs internet)…");
+    let timeout: number | undefined;
+    let expired = false;
+    const pending = createTracker(preferCpu).then(result => {
+      if (expired || !valid()) { result.tracker.close(); throw new Error("Tracker startup cancelled"); }
+      return result;
+    });
+    try {
+      const result = await Promise.race([pending, new Promise<never>((_, reject) => {
+        timeout = window.setTimeout(() => { expired = true; reject(new Error("Hand tracker load timed out")); }, 30000);
+      })]);
+      if (!valid()) { result.tracker.close(); return; }
+      trackerRef.current = result.tracker; delegateRef.current = result.delegate;
+      setCameraState("ready");
+      setStatus(`Hand tracking ready (${result.delegate}). Pinch to play; open fingers to release.`);
+    } catch (error) {
+      if (!valid()) return;
+      console.error("Hand tracker initialization failed.", error);
+      setCameraState("error");
+      setStatus("Camera is on, but the hand tracker could not load. Check internet/model access and retry, or play with the mouse.");
+    } finally { window.clearTimeout(timeout); }
+  }
+
+  async function start(withCamera: boolean) {
+    if (running.current) return;
+    running.current = true;
+    const id = ++runId.current;
+    setStarted(true);
+    setStatus("Starting audio…");
+    try {
+      await audio.current.start();
+      if (!running.current || id !== runId.current) return;
+      audio.current.setSa(saFrequency(sa));
+      audio.current.setDrone(drone);
+      loop();
+      if (withCamera) void startCamera();
+      else setStatus("Ready. Hold the mouse or touch the stage to play.");
+    } catch (error) {
+      if (!running.current || id !== runId.current) return;
+      console.error("Audio startup failed.", error);
+      dispose(); setStarted(false);
+      setStatus("Audio could not start. Click Start to retry and check your browser's sound permissions.");
+    }
+  }
+
+  function stop() {
+    dispose(); markTracking(false); setStarted(false); setCameraState("off");
+    setReadout({ label: "-", dev: 0, on: false });
+    setStatus("Stopped. Start when you are ready to play.");
+  }
+
+  function loop() {
+    const ctx = canvas.current?.getContext("2d");
+    if (!ctx) throw new Error("Canvas unavailable");
     let lastKey = "", lastT = performance.now() / 1000;
     const frame = () => {
+      if (!running.current) return;
       const v = video.current!, now = performance.now() / 1000, dt = Math.min(now - lastT, 0.1);
       lastT = now;
-      ctx.save(); ctx.clearRect(0, 0, W, H);
-      if (v.readyState >= 2) { ctx.translate(W, 0); ctx.scale(-1, 1); ctx.globalAlpha = 0.45; ctx.drawImage(v, 0, 0, W, H); }
-      ctx.restore();
+      ctx.clearRect(0, 0, W, H);
 
       flick.current = false;
-      if (tracker && v.readyState >= 2) {
-        const res = tracker.detectForVideo(v, performance.now());
-        if (res.landmarks.length) {
-          const h = readHand(res.landmarks[0]);
-          if (h.ratio < 0.3) gateRef.current = true; else if (h.ratio > 0.45) gateRef.current = false;
-          const sx = zone(fx.current.filter(h.x, now), ZX0, ZX1), sy = zone(fy.current.filter(h.y, now), ZY0, ZY1);
-          orn.current = wiggle.current.feed(zone(h.x, ZX0, ZX1), sx, now);
-          const vy = prevY.current.t ? (sy - prevY.current.v) / Math.max(now - prevY.current.t, 1e-3) : 0;
-          prevY.current = { v: sy, t: now };
-          flick.current = vy < -1.6; // quick upward flick
-          input.current = { x: sx, y: sy, gate: gateRef.current, source: "hand" };
-        } else if (input.current.source === "hand") {
-          fx.current.reset(); fy.current.reset(); wiggle.current.reset(); prevY.current.t = 0; gateRef.current = false;
-          orn.current = { depth: 0, hz: 0 };
-          input.current = { ...input.current, gate: false, source: "none" };
+      const tracker = trackerRef.current;
+      if (tracker && v.readyState >= 2 && v.currentTime !== lastVideoTime.current) {
+        lastVideoTime.current = v.currentTime;
+        try {
+          const res = tracker.detectForVideo(v, performance.now());
+          if (res.landmarks.length && activePointer.current === null && !document.hidden && document.hasFocus()) {
+            const h = readHand(res.landmarks[0]);
+            lastHandTime.current = now; markTracking(true);
+            gateRef.current = pinchGate(h.ratio, gateRef.current, opts.current.pinch / 100);
+            const sx = zone(fx.current.filter(h.x, now), ZX0, ZX1), sy = zone(fy.current.filter(h.y, now), ZY0, ZY1);
+            orn.current = wiggle.current.feed(zone(h.x, ZX0, ZX1), sx, now);
+            const vy = prevY.current.t ? (sy - prevY.current.v) / Math.max(now - prevY.current.t, 1e-3) : 0;
+            prevY.current = { v: sy, t: now };
+            flick.current = vy < -1.6;
+            input.current = { x: sx, y: sy, gate: gateRef.current, source: "hand" };
+          } else if (input.current.source === "hand") {
+            resetInput(); markTracking(false);
+          } else markTracking(false);
+        } catch (error) {
+          console.error("Hand tracker runtime failed.", error);
+          const wasGpu = delegateRef.current === "GPU";
+          trackerRef.current = null; delegateRef.current = null;
+          try { tracker.close(); } catch {}
+          resetInput(); markTracking(false);
+          if (wasGpu) void activateTracker(cameraId.current, true);
+          else {
+            setCameraState("error");
+            setStatus("Hand tracking stopped unexpectedly. Retry camera or use the mouse.");
+          }
         }
+      }
+      if (input.current.source === "hand" && now - lastHandTime.current > 0.25) {
+        resetInput(); markTracking(false);
       }
       if (input.current.source !== "hand") orn.current = { depth: 0, hz: 0 };
 
       const o = opts.current, { x, y, gate } = input.current;
-      const r = resolve(x, ragaRef.current, o.free);
+      const prev = previousSwara.current;
+      const held = gate && prev?.raga === ragaRef.current.id && prev.mode === o.mode ? prev.index : undefined;
+      const r = resolve(x, ragaRef.current, o.mode, held);
+      previousSwara.current = gate ? { raga: ragaRef.current.id, mode: o.mode, index: r.index } : null;
       let cents = r.cents;
 
       // Murki (flick) takes over pitch briefly; otherwise andolan/gamak from wobble.
-      if (o.gamaka && gate && flick.current && !murki.current.seq.length)
+      if (!o.gamaka || !gate || o.mode === "swara") { murki.current.seq = []; phase.current = 0; }
+      if (o.gamaka && o.mode !== "swara" && gate && flick.current && !murki.current.seq.length && now - lastMurki.current > 0.7) {
+        lastMurki.current = now;
         murki.current = { start: now, seq: murkiSequence(r.notes, r.index) };
+      }
       const m = murki.current;
       if (m.seq.length) {
         const step = Math.floor((now - m.start) / MURKI_STEP);
         if (step < m.seq.length) cents = m.seq[step]; else m.seq = [];
-      } else if (o.gamaka && gate && orn.current.depth > 0) {
+      } else if (o.gamaka && o.mode !== "swara" && gate && orn.current.depth > 0 && orn.current.hz > 0) {
         const f = Math.min(Math.max(orn.current.hz || 3, 2), 9); // slow = andolan, fast = gamak
         phase.current += 2 * Math.PI * f * dt;
-        cents += (f < 5.5 ? 35 : 80) * orn.current.depth * Math.sin(phase.current);
+        cents += (f < 5.5 ? 24 : 48) * orn.current.depth * Math.sin(phase.current);
       }
+
+      cents = Math.max(0, Math.min(1200, cents));
 
       // pitch trail
       const hist = history.current;
@@ -131,14 +298,14 @@ export default function App() {
       ctx.strokeRect(ZX0 * W, ZY0 * H, (ZX1 - ZX0) * W, (ZY1 - ZY0) * H); ctx.setLineDash([]);
 
       // swara strip
-      const padX = 60, span = W - padX * 2;
+      const padX = ZX0 * W, span = (ZX1 - ZX0) * W;
       r.notes.forEach((n, i) => {
-        const nx = padX + (i / (r.notes.length - 1)) * span, on = gate && i === r.index;
+        const nx = padX + (o.mode === "free" ? n.cents / 1200 : i / (r.notes.length - 1)) * span, on = gate && i === r.index;
         ctx.fillStyle = on ? "#f2a900" : "rgba(239,230,210,0.75)";
         ctx.font = `${on ? 34 : 26}px "Tiro Devanagari Hindi", serif`; ctx.textAlign = "center";
         ctx.fillText(n.label, nx, H - 40); ctx.fillRect(nx - 1, H - 30, 2, 12);
       });
-      ctx.beginPath(); ctx.arc(padX + x * span, y * (H - 90), gate ? 18 : 10, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(padX + x * span, (ZY0 + y * (ZY1 - ZY0)) * H, gate ? 18 : 10, 0, Math.PI * 2);
       ctx.fillStyle = "#f2a900"; ctx.strokeStyle = "#f2a900"; ctx.lineWidth = 3;
       if (gate) ctx.fill(); else ctx.stroke();
 
@@ -148,17 +315,28 @@ export default function App() {
       const ni = nearestIndex(r.notes, cents), dev = Math.round(cents - r.notes[ni].cents);
       const key = gate ? `${r.notes[ni].label}|${dev}` : "off";
       if (key !== lastKey) { lastKey = key; setReadout({ label: gate ? r.notes[ni].label : "-", dev, on: gate }); }
-      requestAnimationFrame(frame);
+      raf.current = requestAnimationFrame(frame);
     };
     frame();
   }
 
   const pointer = (e: React.PointerEvent<HTMLCanvasElement>, down?: boolean) => {
-    if (input.current.source === "hand") return;
+    if (!running.current) return;
+    if (down === true) {
+      if (activePointer.current !== null) return;
+      resetInput();
+      activePointer.current = e.pointerId;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    }
+    if (activePointer.current !== e.pointerId) return;
     const b = e.currentTarget.getBoundingClientRect();
-    const px = ((e.clientX - b.left) / b.width * W - 60) / (W - 120);
-    input.current = { x: Math.min(Math.max(px, 0), 1), y: (e.clientY - b.top) / b.height,
-      gate: down ?? input.current.gate, source: "pointer" };
+    input.current = { x: zone((e.clientX - b.left) / b.width, ZX0, ZX1),
+      y: zone((e.clientY - b.top) / b.height, ZY0, ZY1), gate: down !== false, source: "pointer" };
+    if (down === false) {
+      activePointer.current = null;
+      resetInput();
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+    }
   };
 
   return (
@@ -185,28 +363,50 @@ export default function App() {
           </select>
         </label>
         <label>Pitch mode
-          <select value={free ? "free" : "raga"} onChange={(e) => setFree(e.target.value === "free")}>
-            <option value="raga">Raga-safe</option><option value="free">Free</option>
+          <select value={mode} onChange={(e) => setMode(e.target.value as PitchMode)}>
+            <option value="swara">Swara practice</option><option value="glide">Raga glide (meend)</option><option value="free">Free pitch</option>
           </select>
         </label>
+        <label>Voice
+          <select value={voice} onChange={e => setVoice(e.target.value as Voice)}>
+            <option value="flute">Soft flute</option><option value="pure">Pure tone</option>
+          </select>
+        </label>
+        <label>Volume {volume}%
+          <input type="range" min="0" max="100" value={volume} onChange={e => setVolume(Number(e.target.value))} />
+        </label>
+        <label>Pinch sensitivity
+          <input type="range" min="20" max="40" value={pinch} onChange={e => setPinch(Number(e.target.value))} aria-label="Pinch sensitivity" />
+        </label>
         <label className="check"><input type="checkbox" checked={drone} onChange={(e) => setDrone(e.target.checked)} /> Drone</label>
-        <label className="check"><input type="checkbox" checked={gamaka} onChange={(e) => setGamaka(e.target.checked)} /> Gamaka</label>
+        <label className="check"><input type="checkbox" checked={gamaka} disabled={mode === "swara"} onChange={(e) => setGamaka(e.target.checked)} /> Gamaka</label>
         <label className="check"><input type="checkbox" checked={trail} onChange={(e) => setTrail(e.target.checked)} /> Pitch trail</label>
-        {!started && <button onClick={start}>Start</button>}
+        {!started ? <>
+          <button onClick={() => void start(true)}>Start camera &amp; audio</button>
+          <button className="secondary" onClick={() => void start(false)}>Play without camera</button>
+        </> : <>
+          <button onClick={stop}>Stop</button>
+          {cameraState === "off" || cameraState === "error"
+            ? <button className="secondary" onClick={() => void startCamera()}>Enable / retry camera</button>
+            : null}
+          {cameraState !== "off" && <button className="secondary" onClick={stopCamera}>Turn camera off</button>}
+        </>}
       </div>
 
       <div className="stage">
-        <video ref={video} playsInline muted hidden />
+        <video ref={video} playsInline muted autoPlay aria-label="Live mirrored camera preview" />
         <canvas ref={canvas} width={W} height={H}
           onPointerDown={(e) => pointer(e, true)} onPointerMove={(e) => pointer(e)}
-          onPointerUp={(e) => pointer(e, false)} onPointerLeave={(e) => pointer(e, false)} />
+          onPointerUp={(e) => pointer(e, false)} onPointerCancel={(e) => pointer(e, false)} onLostPointerCapture={(e) => pointer(e, false)} />
         <div className="readout">
           <span className="swara">{readout.label}</span>
           {readout.on && <span> {readout.dev > 0 ? "+" : ""}{readout.dev} cents</span>}
           <div className="meter" aria-hidden><i style={{ left: `${50 + Math.max(-50, Math.min(50, readout.dev))}%` }} /></div>
         </div>
       </div>
-      <p className="status">{status}</p>
+      <p role="status" className="status">{status}</p>
+      {cameraState === "ready" && <p className="status">{tracking ? "Hand detected" : "Show one hand inside the frame"}</p>}
+      <p className="status">Practice: move horizontally between swaras, higher for louder notes. Swara practice keeps notes steady; use glide mode for expressive movement.</p>
     </main>
   );
 }

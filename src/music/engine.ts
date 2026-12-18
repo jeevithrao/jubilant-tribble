@@ -1,5 +1,7 @@
 import { Raga, SWARA } from "./ragas";
 
+export type PitchMode = "swara" | "glide" | "free";
+
 export interface Note { label: string; cents: number }
 export interface Resolved { index: number; label: string; cents: number; notes: Note[] }
 
@@ -8,17 +10,24 @@ export const nearestIndex = (notes: Note[], cents: number) =>
 
 /**
  * x in [0,1] spans the raga's swaras plus upper Sa.
- * Raga-safe mode: flat snap zone around each swara, glide between (meend-like).
+ * Swara: discrete practice notes; Glide: snap around each swara, glide between (meend-like).
  * Free mode: pitch is fully continuous across the octave (label shows the nearest swara of the raga).
  */
-export function resolve(x: number, raga: Raga, free = false): Resolved {
+export function resolve(x: number, raga: Raga, mode: PitchMode = "swara", previousIndex?: number): Resolved {
   const notes: Note[] = [...raga.swaras.map((k) => SWARA[k]), { label: "Sa'", cents: 1200 }];
-  const cx = Math.min(Math.max(x, 0), 1);
-  if (free) {
+  const cx = Math.min(Math.max(Number.isFinite(x) ? x : 0, 0), 1);
+  if (mode === "free") {
     const cents = cx * 1200, index = nearestIndex(notes, cents);
     return { index, label: notes[index].label, cents, notes };
   }
   const n = notes.length, p = cx * (n - 1);
+  if (mode === "swara") {
+    // A small dead band keeps a steady finger from jumping between adjacent notes.
+    const hold = previousIndex !== undefined && previousIndex >= 0 && previousIndex < n &&
+      Math.abs(p - previousIndex) <= 0.58;
+    const index = hold ? previousIndex! : Math.round(p);
+    return { index, label: notes[index].label, cents: notes[index].cents, notes };
+  }
   const i = Math.min(Math.floor(p), n - 2), f = p - i, snap = 0.3;
   const t = f < snap ? 0 : f > 1 - snap ? 1 : (f - snap) / (1 - 2 * snap);
   const s = t * t * (3 - 2 * t);
