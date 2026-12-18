@@ -32,3 +32,28 @@ input[type=range], input[type=checkbox] { accent-color: var(--teal); }
 .sound-reference { display: flex; flex-direction: column; gap: 2px; font-size: .8rem; opacity: .9; }
 .sound-reference strong { color: var(--marigold); font-size: 1.05rem; }
 .tuning-warning { color: var(--marigold); font-size: .85rem; margin: 10px 0 0; }
+.interface-picker { display: flex; gap: 6px; flex-wrap: wrap; border-bottom: 1px solid #3fa7a065; padding-bottom: 12px; margin-bottom: 18px; }
+.interface-picker button { flex: 1 1 140px; }
+.interface-picker button.selected { background: var(--marigold); }
+.stage[hidden], .stage video[hidden] { display: none; }
+.freehand-stage { background: #201b2d; }
+.discrete-trail { margin-top: 14px; }
+.discrete-trail canvas { cursor: default; pointer-events: none; max-height: 240px; object-fit: contain; }
+.note-surface { background: var(--panel); padding: 18px 12px 10px; border-radius: 12px; }
+.note-surface .swara-key { touch-action: none; user-select: none; -webkit-user-select: none; }
+.swara-key { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--ivory); background: #352743; border: 1px solid #3fa7a080; transition: background .12s, color .12s; }
+.swara-key.active { background: var(--marigold); color: var(--ink); border-color: var(--marigold); }
+.swara-name { font-family: "Tiro Devanagari Hindi", serif; font-size: clamp(1rem, 3.5vw, 1.55rem); font-weight: 600; }
+.swara-shortcut { font-family: system-ui, sans-serif; font-size: .72rem; opacity: .82; border: 1px solid currentColor; border-radius: 3px; padding: 1px 5px; }
+.swara-cents { font-size: .75rem; opacity: .7; }
+.keyboard-board { display: grid; grid-template-columns: repeat(var(--note-count), minmax(0,1fr)); border: 1px solid #3fa7a080; border-radius: 8px; overflow: hidden; touch-action: none; min-height: 150px; }
+.keyboard-board .swara-key { padding: 10px 2px; border: 0; border-right: 1px solid #3fa7a065; border-radius: 0; }
+.keyboard-board .swara-key:last-child { border: 0; }
+.wheel-board { width: min(100%, 390px); aspect-ratio: 1; margin-inline: auto; position: relative; border: 1px solid #3fa7a080; border-radius: 50%; background: radial-gradient(circle, #201b2d 0 41%, #392c49 42% 98%, transparent 99%); touch-action: none; }
+.wheel-board .swara-key { position: absolute; transform: translate(-50%, -50%); width: 20%; aspect-ratio: 1; border-radius: 50%; padding: 1px; }
+.wheel-center { position: absolute; left: 30%; top: 30%; width: 40%; height: 40%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
+.wheel-center strong { color: var(--marigold); font-size: clamp(1.4rem, 6vw, 2.5rem); font-family: "Tiro Devanagari Hindi", serif; }
+.wheel-center small { opacity: .75; font-size: .74rem; }
+.surface-hint { color: var(--ivory); opacity: .72; font-size: .9rem; margin: 12px 0 2px; text-align: center; }
+.swara-key:disabled { cursor: default; opacity: .6; }
+@media(max-width:460px) { .note-surface { padding: 12px 8px 6px; } .keyboard-board { min-height: 115px; } .swara-cents { font-size: .62rem; } }

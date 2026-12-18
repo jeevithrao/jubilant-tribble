@@ -5,6 +5,8 @@ export type PitchMode = "swara" | "glide" | "free";
 export interface Note { label: string; cents: number }
 export interface Resolved { index: number; label: string; cents: number; notes: Note[] }
 
+export const ragaNotes = (raga: Raga): Note[] => [...raga.swaras.map(k => SWARA[k]), { label: "Sa'", cents: 1200 }];
+
 export const nearestIndex = (notes: Note[], cents: number) =>
   notes.reduce((best, n, i) => (Math.abs(n.cents - cents) < Math.abs(notes[best].cents - cents) ? i : best), 0);
 
@@ -14,7 +16,7 @@ export const nearestIndex = (notes: Note[], cents: number) =>
  * Free mode: pitch is fully continuous across the octave (label shows the nearest swara of the raga).
  */
 export function resolve(x: number, raga: Raga, mode: PitchMode = "swara", previousIndex?: number): Resolved {
-  const notes: Note[] = [...raga.swaras.map((k) => SWARA[k]), { label: "Sa'", cents: 1200 }];
+  const notes = ragaNotes(raga);
   const cx = Math.min(Math.max(Number.isFinite(x) ? x : 0, 0), 1);
   if (mode === "free") {
     const cents = cx * 1200, index = nearestIndex(notes, cents);

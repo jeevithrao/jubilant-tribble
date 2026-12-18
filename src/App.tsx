@@ -1,21 +1,31 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { HandLandmarker } from "@mediapipe/tasks-vision";
 import { RAGAS, SA_NAMES, Tradition } from "./music/ragas";
-import { resolve, saFrequency, nearestIndex, PitchMode } from "./music/engine";
+import { resolve, saFrequency, nearestIndex, PitchMode, ragaNotes } from "./music/engine";
 import { AudioEngine, Voice, Register, DroneTuning, melodyFrequency } from "./audio/audio";
 import { DRONE_PATTERNS } from "./audio/synthesis";
 import { createTracker, readHand } from "./hands";
 import { OneEuro } from "./filter";
 import { Wiggle, murkiSequence } from "./gamaka";
 import { clamp01, zone, pinchGate, cameraError } from "./gesture";
+import { discreteInterface, HeldNotes, keyIndex, PlayingInterface } from "./play/input";
+import { SwaraSurface } from "./play/SwaraSurface";
 
 const W = 960, H = 540;
 // Active zone (fraction of camera view): keep your hand inside this box to reach the full range.
 const ZX0 = 0.2, ZX1 = 0.8, ZY0 = 0.15, ZY1 = 0.85;
+const FREE_ZONE = { x0: .055, x1: .945, y0: .08, y1: .84 };
+const GESTURE_ZONE = { x0: ZX0, x1: ZX1, y0: ZY0, y1: ZY1 };
+const DIRECT_VOLUME = .72;
+const INTERFACES: { id: PlayingInterface; label: string }[] = [
+  { id: "gesture", label: "Camera gestures" }, { id: "wheel", label: "Swara wheel" },
+  { id: "keyboard", label: "Swara keyboard" }, { id: "freehand", label: "Freehand" },
+];
 const TRAIL_SECS = 5, TR_TOP = 60, TR_BOT = H - 110, MURKI_STEP = 0.07;
 
 export default function App() {
   const [started, setStarted] = useState(false);
+  const [playingInterface, setPlayingInterface] = useState<PlayingInterface>("gesture");
   const [status, setStatus] = useState("Press Start to enable audio and camera.");
   const [tradition, setTradition] = useState<Tradition>("Hindustani");
   const [ragaId, setRagaId] = useState("yaman");
@@ -37,6 +47,9 @@ export default function App() {
 
   const ragaList = useMemo(() => RAGAS.filter((r) => r.tradition === tradition), [tradition]);
   const raga = ragaList.find((r) => r.id === ragaId) ?? ragaList[0];
+  const notes = useMemo(() => ragaNotes(raga), [raga]);
+  const isDiscrete = discreteInterface(playingInterface);
+  const activeIndex = readout.on ? notes.findIndex(n => n.label === readout.label) : -1;
   const droneSwara = { pa: "P", ma: "m", ni: "N", komalNi: "n", sa: "S" } as const;
   const droneMatches = raga.swaras.includes(droneSwara[droneTuning]);
   const dronePattern = DRONE_PATTERNS.find(p => p.id === droneTuning)!;
@@ -59,6 +72,8 @@ export default function App() {
   const murki = useRef({ start: 0, seq: [] as number[] });
   const history = useRef<{ t: number; c: number | null }[]>([]);
   const ragaRef = useRef(raga); ragaRef.current = raga;
+  const playingRef = useRef<PlayingInterface>(playingInterface);
+  const heldNotes = useRef(new HeldNotes());
   const opts = useRef({ mode, gamaka, trail, pinch }); opts.current = { mode, gamaka, trail, pinch };
   const previousSwara = useRef<{ raga: string; mode: PitchMode; index: number } | null>(null);
   const lastMurki = useRef(0);
@@ -72,9 +87,13 @@ export default function App() {
   useEffect(() => { audio.current.setDroneTuning(droneTuning); }, [droneTuning]);
   useEffect(() => { audio.current.setDroneLevel(droneLevel / 100); }, [droneLevel]);
   useEffect(() => { audio.current.setDroneSpacing(droneSpacing); }, [droneSpacing]);
-  useEffect(() => { murki.current.seq = []; phase.current = 0; previousSwara.current = null; }, [raga.id, mode, gamaka]);
+  useEffect(() => {
+    murki.current.seq = []; phase.current = 0; previousSwara.current = null;
+    if (discreteInterface(playingRef.current)) { heldNotes.current.clear(); audio.current.play(null); }
+  }, [raga.id, mode, gamaka]);
 
   function resetInput() {
+    heldNotes.current.clear();
     input.current = { ...input.current, gate: false, source: "none" };
     activePointer.current = null;
     fx.current.reset(); fy.current.reset(); wiggle.current.reset();
@@ -82,6 +101,40 @@ export default function App() {
     orn.current = { depth: 0, hz: 0 }; flick.current = false; phase.current = 0;
     murki.current = { start: 0, seq: [] }; previousSwara.current = null;
     audio.current.play(null);
+  }
+
+  function updateDirectAudio() {
+    if (!running.current || !discreteInterface(playingRef.current)) return;
+    const n = heldNotes.current.current;
+    const currentNotes = ragaNotes(ragaRef.current);
+    audio.current.play(n === null ? null : currentNotes[n]?.cents ?? null, DIRECT_VOLUME);
+  }
+
+  function holdDirect(token: string, index: number) {
+    if (!running.current || !discreteInterface(playingRef.current) || document.hidden || !document.hasFocus()) return;
+    heldNotes.current.hold(token, index, ragaRef.current.swaras.length + 1);
+    updateDirectAudio();
+  }
+
+  function releaseDirect(token: string) {
+    heldNotes.current.release(token);
+    updateDirectAudio();
+  }
+
+  function switchInterface(next: PlayingInterface) {
+    if (next === playingRef.current) return;
+    resetInput();
+    history.current = [];
+    if (playingRef.current === "gesture") {
+      releaseCamera(); markTracking(false); setCameraState("off");
+    }
+    playingRef.current = next;
+    setPlayingInterface(next);
+    setReadout({ label: "-", dev: 0, on: false });
+    if (!running.current) setStatus("Start audio when you are ready to play.");
+    else if (next === "gesture") setStatus("Enable the camera to play with gestures, or use the stage with your mouse.");
+    else if (next === "freehand") setStatus("Freehand ready. Hold and move across the stage to control pitch and volume.");
+    else setStatus("Hold a swara or use the displayed letter keys. Release to stop the note.");
   }
 
   function markTracking(on: boolean) {
@@ -112,11 +165,25 @@ export default function App() {
 
   useEffect(() => {
     const release = () => { if (document.hidden || !document.hasFocus()) resetInput(); };
+    const down = (event: KeyboardEvent) => {
+      if (!running.current || !discreteInterface(playingRef.current) || event.ctrlKey || event.altKey || event.metaKey) return;
+      const target = event.target;
+      if (target instanceof HTMLElement && (target.isContentEditable || target.closest("input, select, textarea, [contenteditable=true]"))) return;
+      const index = keyIndex(event.code, ragaRef.current.swaras.length + 1);
+      if (index === null) return;
+      event.preventDefault();
+      if (!event.repeat) holdDirect("key:" + event.code, index);
+    };
+    const up = (event: KeyboardEvent) => releaseDirect("key:" + event.code);
     document.addEventListener("visibilitychange", release);
     window.addEventListener("blur", release);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
     return () => {
       document.removeEventListener("visibilitychange", release);
       window.removeEventListener("blur", release);
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
       dispose();
     };
   }, []);
@@ -199,7 +266,8 @@ export default function App() {
       audio.current.setSa(saFrequency(sa));
       audio.current.setDrone(drone);
       loop();
-      if (withCamera) void startCamera();
+      if (withCamera && playingRef.current === "gesture") void startCamera();
+      else if (discreteInterface(playingRef.current)) setStatus("Ready. Hold a swara or use the displayed letter keys.");
       else setStatus("Ready. Hold the mouse or touch the stage to play.");
     } catch (error) {
       if (!running.current || id !== runId.current) return;
@@ -227,7 +295,7 @@ export default function App() {
 
       flick.current = false;
       const tracker = trackerRef.current;
-      if (tracker && v.readyState >= 2 && v.currentTime !== lastVideoTime.current) {
+      if (playingRef.current === "gesture" && tracker && v.readyState >= 2 && v.currentTime !== lastVideoTime.current) {
         lastVideoTime.current = v.currentTime;
         try {
           const res = tracker.detectForVideo(v, performance.now());
@@ -262,16 +330,21 @@ export default function App() {
       }
       if (input.current.source !== "hand") orn.current = { depth: 0, hz: 0 };
 
-      const o = opts.current, { x, y, gate } = input.current;
+      const o = opts.current, discrete = discreteInterface(playingRef.current);
+      const directIndex = heldNotes.current.current;
+      const pitchMode = discrete ? "swara" : o.mode;
+      const { x, y, gate } = discrete
+        ? { x: (directIndex ?? 0) / ragaRef.current.swaras.length, y: 1 - DIRECT_VOLUME, gate: directIndex !== null }
+        : input.current;
       const prev = previousSwara.current;
-      const held = gate && prev?.raga === ragaRef.current.id && prev.mode === o.mode ? prev.index : undefined;
-      const r = resolve(x, ragaRef.current, o.mode, held);
-      previousSwara.current = gate ? { raga: ragaRef.current.id, mode: o.mode, index: r.index } : null;
+      const held = !discrete && gate && prev?.raga === ragaRef.current.id && prev.mode === pitchMode ? prev.index : undefined;
+      const r = resolve(x, ragaRef.current, pitchMode, held);
+      previousSwara.current = gate ? { raga: ragaRef.current.id, mode: pitchMode, index: r.index } : null;
       let cents = r.cents;
 
       // Murki (flick) takes over pitch briefly; otherwise andolan/gamak from wobble.
-      if (!o.gamaka || !gate || o.mode === "swara") { murki.current.seq = []; phase.current = 0; }
-      if (o.gamaka && o.mode !== "swara" && gate && flick.current && !murki.current.seq.length && now - lastMurki.current > 0.7) {
+      if (!o.gamaka || !gate || pitchMode === "swara") { murki.current.seq = []; phase.current = 0; }
+      if (o.gamaka && pitchMode !== "swara" && gate && flick.current && !murki.current.seq.length && now - lastMurki.current > 0.7) {
         lastMurki.current = now;
         murki.current = { start: now, seq: murkiSequence(r.notes, r.index) };
       }
@@ -279,7 +352,7 @@ export default function App() {
       if (m.seq.length) {
         const step = Math.floor((now - m.start) / MURKI_STEP);
         if (step < m.seq.length) cents = m.seq[step]; else m.seq = [];
-      } else if (o.gamaka && o.mode !== "swara" && gate && orn.current.depth > 0 && orn.current.hz > 0) {
+      } else if (o.gamaka && pitchMode !== "swara" && gate && orn.current.depth > 0 && orn.current.hz > 0) {
         const f = Math.min(Math.max(orn.current.hz || 3, 2), 9); // slow = andolan, fast = gamak
         phase.current += 2 * Math.PI * f * dt;
         cents += (f < 5.5 ? 24 : 48) * orn.current.depth * Math.sin(phase.current);
@@ -287,7 +360,7 @@ export default function App() {
 
       cents = Math.max(0, Math.min(1200, cents));
 
-      // pitch trail
+      // Pitch trail remains available even during discrete playback.
       const hist = history.current;
       if (gate) hist.push({ t: now, c: cents });
       else if (hist.length && hist[hist.length - 1].c !== null) hist.push({ t: now, c: null });
@@ -306,26 +379,36 @@ export default function App() {
         ctx.stroke();
       }
 
+      if (!discrete) {
+      const z = playingRef.current === "freehand" ? FREE_ZONE : GESTURE_ZONE;
+      if (playingRef.current === "freehand") {
+        ctx.strokeStyle = "rgba(63,167,160,0.22)"; ctx.lineWidth = 1;
+        r.notes.forEach((n, i) => {
+          const nx = (z.x0 + (z.x1-z.x0) * (pitchMode === "free" ? n.cents / 1200 : i / (r.notes.length - 1))) * W;
+          ctx.beginPath(); ctx.moveTo(nx,z.y0*H);ctx.lineTo(nx,z.y1*H);ctx.stroke();
+        });
+      }
       ctx.setLineDash([8, 8]); ctx.strokeStyle = "rgba(63,167,160,0.8)"; ctx.lineWidth = 2;
-      ctx.strokeRect(ZX0 * W, ZY0 * H, (ZX1 - ZX0) * W, (ZY1 - ZY0) * H); ctx.setLineDash([]);
+      ctx.strokeRect(z.x0 * W, z.y0 * H, (z.x1 - z.x0) * W, (z.y1 - z.y0) * H); ctx.setLineDash([]);
 
       // swara strip
-      const padX = ZX0 * W, span = (ZX1 - ZX0) * W;
+      const padX = z.x0 * W, span = (z.x1 - z.x0) * W;
       r.notes.forEach((n, i) => {
-        const nx = padX + (o.mode === "free" ? n.cents / 1200 : i / (r.notes.length - 1)) * span, on = gate && i === r.index;
+        const nx = padX + (pitchMode === "free" ? n.cents / 1200 : i / (r.notes.length - 1)) * span, on = gate && i === r.index;
         ctx.fillStyle = on ? "#f2a900" : "rgba(239,230,210,0.75)";
         ctx.font = `${on ? 34 : 26}px "Tiro Devanagari Hindi", serif`; ctx.textAlign = "center";
         ctx.fillText(n.label, nx, H - 40); ctx.fillRect(nx - 1, H - 30, 2, 12);
       });
-      ctx.beginPath(); ctx.arc(padX + x * span, (ZY0 + y * (ZY1 - ZY0)) * H, gate ? 18 : 10, 0, Math.PI * 2);
+      ctx.beginPath(); ctx.arc(padX + x * span, (z.y0 + y * (z.y1 - z.y0)) * H, gate ? 18 : 10, 0, Math.PI * 2);
       ctx.fillStyle = "#f2a900"; ctx.strokeStyle = "#f2a900"; ctx.lineWidth = 3;
       if (gate) ctx.fill(); else ctx.stroke();
+      }
 
       audio.current.play(gate ? cents : null, 1 - y);
 
       // cents readout: deviation from the nearest swara of the raga
       const ni = nearestIndex(r.notes, cents), dev = Math.round(cents - r.notes[ni].cents);
-      const key = gate ? `${r.notes[ni].label}|${dev}` : "off";
+      const key = `${playingRef.current}:${ragaRef.current.id}:${gate ? `${r.notes[ni].label}|${dev}` : "off"}`;
       if (key !== lastKey) { lastKey = key; setReadout({ label: gate ? r.notes[ni].label : "-", dev, on: gate }); }
       raf.current = requestAnimationFrame(frame);
     };
@@ -333,7 +416,7 @@ export default function App() {
   }
 
   const pointer = (e: React.PointerEvent<HTMLCanvasElement>, down?: boolean) => {
-    if (!running.current) return;
+    if (!running.current || discreteInterface(playingRef.current)) return;
     if (down === true) {
       if (activePointer.current !== null) return;
       resetInput();
@@ -342,8 +425,9 @@ export default function App() {
     }
     if (activePointer.current !== e.pointerId) return;
     const b = e.currentTarget.getBoundingClientRect();
-    input.current = { x: zone((e.clientX - b.left) / b.width, ZX0, ZX1),
-      y: zone((e.clientY - b.top) / b.height, ZY0, ZY1), gate: down !== false, source: "pointer" };
+    const z = playingRef.current === "freehand" ? FREE_ZONE : GESTURE_ZONE;
+    input.current = { x: zone((e.clientX - b.left) / b.width, z.x0, z.x1),
+      y: zone((e.clientY - b.top) / b.height, z.y0, z.y1), gate: down !== false, source: "pointer" };
     if (down === false) {
       activePointer.current = null;
       resetInput();
@@ -358,6 +442,9 @@ export default function App() {
         <p>{raga.tradition} · Raga {raga.name} · Sa = {SA_NAMES[sa]}</p>
       </header>
 
+      <nav className="interface-picker" aria-label="Playing interface">
+        {INTERFACES.map(item => <button key={item.id} className={playingInterface === item.id ? "selected" : "secondary"} type="button" aria-pressed={playingInterface === item.id} onClick={() => switchInterface(item.id)}>{item.label}</button>)}
+      </nav>
       <div className="controls">
         <label>Tradition
           <select value={tradition} onChange={(e) => setTradition(e.target.value as Tradition)}>
@@ -375,7 +462,7 @@ export default function App() {
           </select>
         </label>
         <label>Pitch mode
-          <select value={mode} onChange={(e) => setMode(e.target.value as PitchMode)}>
+          <select disabled={isDiscrete} value={isDiscrete ? "swara" : mode} onChange={(e) => setMode(e.target.value as PitchMode)}>
             <option value="swara">Swara practice</option><option value="glide">Raga glide (meend)</option><option value="free">Free pitch</option>
           </select>
         </label>
@@ -392,21 +479,21 @@ export default function App() {
         <label>Volume {volume}%
           <input type="range" min="0" max="100" value={volume} onChange={e => setVolume(Number(e.target.value))} />
         </label>
-        <label>Pinch sensitivity
+        {playingInterface === "gesture" && <label>Pinch sensitivity
           <input type="range" min="20" max="40" value={pinch} onChange={e => setPinch(Number(e.target.value))} aria-label="Pinch sensitivity" />
-        </label>
+        </label>}
         <label className="check"><input type="checkbox" checked={drone} onChange={(e) => setDrone(e.target.checked)} /> Drone</label>
-        <label className="check"><input type="checkbox" checked={gamaka} disabled={mode === "swara"} onChange={(e) => setGamaka(e.target.checked)} /> Gamaka</label>
+        <label className="check"><input type="checkbox" checked={gamaka} disabled={playingInterface !== "gesture" || mode === "swara"} onChange={(e) => setGamaka(e.target.checked)} /> Gesture gamaka</label>
         <label className="check"><input type="checkbox" checked={trail} onChange={(e) => setTrail(e.target.checked)} /> Pitch trail</label>
         {!started ? <>
-          <button onClick={() => void start(true)}>Start camera &amp; audio</button>
-          <button className="secondary" onClick={() => void start(false)}>Play without camera</button>
+          {playingInterface === "gesture" && <button onClick={() => void start(true)}>Start camera &amp; audio</button>}
+          <button className={playingInterface === "gesture" ? "secondary" : ""} onClick={() => void start(false)}>{playingInterface === "gesture" ? "Play without camera" : "Start audio"}</button>
         </> : <>
           <button onClick={stop}>Stop</button>
-          {cameraState === "off" || cameraState === "error"
+          {playingInterface === "gesture" && (cameraState === "off" || cameraState === "error")
             ? <button className="secondary" onClick={() => void startCamera()}>Enable / retry camera</button>
             : null}
-          {cameraState !== "off" && <button className="secondary" onClick={stopCamera}>Turn camera off</button>}
+          {playingInterface === "gesture" && cameraState !== "off" && <button className="secondary" onClick={stopCamera}>Turn camera off</button>}
         </>}
       </div>
 
@@ -429,8 +516,11 @@ export default function App() {
         {!droneMatches && <p className="tuning-warning">This drone swara is not in {raga.name}'s current scale. Try Pa or Sa only for practice.</p>}
       </details>
 
-      <div className="stage">
-        <video ref={video} playsInline muted autoPlay aria-label="Live mirrored camera preview" />
+      {isDiscrete && <SwaraSurface key={`${playingInterface}:${raga.id}`} kind={playingInterface === "wheel" ? "wheel" : "keyboard"}
+        notes={notes} active={activeIndex < 0 ? null : activeIndex}
+        enabled={started} onHold={holdDirect} onRelease={releaseDirect} />}
+      <div className={`stage ${playingInterface === "freehand" ? "freehand-stage" : ""} ${isDiscrete ? "discrete-trail" : ""}`} hidden={isDiscrete && !trail}>
+        <video ref={video} hidden={playingInterface !== "gesture"} playsInline muted autoPlay aria-label="Live mirrored camera preview" />
         <canvas ref={canvas} width={W} height={H}
           onPointerDown={(e) => pointer(e, true)} onPointerMove={(e) => pointer(e)}
           onPointerUp={(e) => pointer(e, false)} onPointerCancel={(e) => pointer(e, false)} onLostPointerCapture={(e) => pointer(e, false)} />
@@ -442,7 +532,7 @@ export default function App() {
       </div>
       <p role="status" className="status">{status}</p>
       {cameraState === "ready" && <p className="status">{tracking ? "Hand detected" : "Show one hand inside the frame"}</p>}
-      <p className="status">Practice: move horizontally between swaras, higher for louder notes. Swara practice keeps notes steady; use glide mode for expressive movement.</p>
+      {!isDiscrete && <p className="status">Practice: move horizontally between swaras, higher for louder notes. Swara practice keeps notes steady; use glide or free pitch for expressive movement.</p>}
     </main>
   );
 }

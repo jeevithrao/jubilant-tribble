@@ -38,3 +38,14 @@ Open the exact localhost URL printed by Vite (usually http://localhost:5173). Cl
 The CP1 stability release adds camera lifecycle/error handling, matched WASM assets, pinch calibration, stable swaras, smoother synthesis, drone cancellation and automated core tests. The audio is synthesized and must still be evaluated by listening. Real camera tracking and hardware latency require local user testing.
 
 CP2 (v0.3.0) adds the advanced synthesized tanpura, controllable drone pattern and speed, octave selection, better melody timbre switching, and regression tests for tuning, scheduler cancellation/resume, and missed plucks. The tuning warning checks the current simplified swara set only; it is not authoritative raga accompaniment guidance. Real listening on your speakers or headphones is still necessary to judge authenticity and balance.
+
+## Playing interfaces (CP3, v0.4.0)
+
+- **Camera gestures:** pinch to play and move horizontally/vertically for pitch/volume, as before.
+- **Swara wheel:** the available raga notes are arranged clockwise from Sa. Hold or drag around the outer ring; the center is silent.
+- **Swara keyboard:** equal-width note pads limited to the selected raga (not a Western chromatic piano). Hold/click or drag across notes.
+- **Freehand:** use the larger mouse/touch playing area without a camera. Select swara practice, glide or free pitch from the pitch-mode control.
+
+The wheel and keyboard support physical keys **A S D F G H J K** mapped to the current raga's ascending notes; shorter ragas leave unused keys silent. Hold a key to sustain, release to stop or restore the previous held key. The keyboard and wheel are monophonic, and gesture gamaka is only available in camera mode. You can still use keyboard Tab and hold Space/Enter on a focused note.
+
+Switching playing interfaces releases all held notes and clears the pitch trail; leaving camera mode also shuts off the camera. Returning to camera mode requires clicking Enable/retry camera. The audio and drone continue across interface changes. Browser blur, pointer cancellation and raga changes clear discrete notes. Automated tests cover mapping, priority and reset; physical input/browser usability still needs manual verification.

@@ -178,3 +178,72 @@ test("tanpura retunes and changes level without a second scheduler", () => {
   assert.equal(plucks(ctx).length,count+1);
   drone.dispose(); assert.equal(mock.timers.size,0);
 });
+
+const { HeldNotes, keyIndex, keyLabel, wheelIndex, keyboardIndex, discreteInterface } = require("../.test-build/play/input.js");
+const { ragaNotes } = require("../.test-build/music/engine.js");
+
+test("every raga exposes its exact swaras and one upper Sa to all interfaces", () => {
+  for (const raga of RAGAS) {
+    const notes = ragaNotes(raga);
+    assert.equal(notes.length, raga.swaras.length + 1);
+    assert.deepEqual(notes.slice(0,-1), raga.swaras.map(k=>SWARA[k]));
+    assert.deepEqual(notes.at(-1), {label:"Sa'",cents:1200});
+    for(let i=0;i<notes.length;i++) assert.equal(resolve(i/(notes.length-1),raga,"swara").cents, notes[i].cents);
+  }
+});
+
+test("physical key mapping adapts to raga note count", () => {
+  assert.equal(keyIndex("KeyA",8),0);
+  assert.equal(keyIndex("KeyK",8),7);
+  assert.equal(keyIndex("KeyH",6),5);
+  assert.equal(keyIndex("KeyJ",6),null);
+  assert.equal(keyIndex("Space",8),null);
+  assert.equal(keyLabel(7),"K");
+  assert.equal(discreteInterface("freehand"),false);
+  assert.equal(discreteInterface("wheel"),true);
+  assert.equal(discreteInterface("keyboard"),true);
+});
+
+test("wheel selects each clockwise swara and releases in the center or outside", () => {
+  for(const count of [6,8]) {
+    for(let i=0;i<count;i++) {
+      const angle=2*Math.PI*i/count;
+      assert.equal(wheelIndex(.5+.35*Math.sin(angle),.5-.35*Math.cos(angle),count),i);
+    }
+    assert.equal(wheelIndex(.5,.5,count),null);
+    assert.equal(wheelIndex(0,0,count),null);
+    assert.equal(wheelIndex(NaN,.1,count),null);
+    assert.equal(wheelIndex(.5,.1,0),null);
+  }
+});
+
+test("virtual keyboard selects the correct key and releases outside the board", () => {
+  for(const count of [6,8]) {
+    for(let i=0;i<count;i++) assert.equal(keyboardIndex((i+.5)/count,.5,count),i);
+    assert.equal(keyboardIndex(1,.5,count),count-1);
+    assert.equal(keyboardIndex(-.01,.5,count),null);
+    assert.equal(keyboardIndex(.5,1.01,count),null);
+  }
+});
+
+test("held notes prioritize the newest press and restore older held notes on release", () => {
+  const notes=new HeldNotes();
+  notes.hold("KeyA",0,8); assert.equal(notes.current,0);
+  notes.hold("KeyS",1,8); assert.equal(notes.current,1);
+  notes.hold("KeyA",0,8); assert.equal(notes.current,1); // repeated keydown does not steal focus
+  notes.hold("pointer",4,8); assert.equal(notes.current,4);
+  notes.hold("pointer",2,8); assert.equal(notes.current,2);
+  notes.release("pointer"); assert.equal(notes.current,1);
+  notes.release("KeyS"); assert.equal(notes.current,0);
+  notes.release("KeyA"); assert.equal(notes.current,null);
+});
+
+test("invalid note input and source reset cannot retain a stale sounding note", () => {
+  const notes=new HeldNotes();
+  notes.hold("pointer",7,8); assert.equal(notes.current,7);
+  notes.hold("pointer",7,6); assert.equal(notes.current,null);
+  notes.hold("key",1,6); notes.hold("pointer",2,6);
+  notes.clear(); assert.equal(notes.current,null);
+  notes.release("key"); assert.equal(notes.current,null);
+  notes.hold("bad",NaN,6); assert.equal(notes.current,null);
+});
