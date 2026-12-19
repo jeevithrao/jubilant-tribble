@@ -92,11 +92,13 @@ function installAudioMock() {
   const node = () => ({connect(){}, disconnect(){this.disconnected=true;}, gain:param(), frequency:param(), Q:param(),
     threshold:param(), ratio:param(), setPeriodicWave(){}, start(t){this.startedAt=t;}, stop(t){this.stopped=true;this.stoppedAt=t;}});
   global.AudioContext = class {
-    constructor(){ this.currentTime=1; this.gains=[]; this.oscs=[]; this.filters=[]; this.state="running"; contexts.push(this); }
+    constructor(){ this.currentTime=1; this.gains=[]; this.oscs=[]; this.filters=[]; this.sources=[]; this.state="running"; contexts.push(this); }
     createGain(){ const n=node(); this.gains.push(n); return n; }
     createOscillator(){ const n=node(); this.oscs.push(n); return n; }
     createBiquadFilter(){ const n=node(); this.filters.push(n); return n; }
     createDynamicsCompressor(){ return node(); }
+    createBuffer(channels,length,rate){const data=new Float32Array(length);return {duration:length/rate,getChannelData(){return data;}};}
+    createBufferSource(){const n=node();n.start=(when,offset)=>{n.startedAt=when;n.offset=offset;};this.sources.push(n);return n;}
     createPeriodicWave(){ return {}; }
     async resume(){ this.state="running"; }
     async close(){ this.state="closed"; }
@@ -523,4 +525,83 @@ test("practice history ignores corrupt records, caps retained results and handle
   global.localStorage={getItem(){throw Error("blocked")},setItem(){throw Error("blocked")}};
   assert.equal(saveHistory(history),false);assert.deepEqual(loadHistory(),[]);
   delete global.localStorage;
+});
+
+const { MelodyRecorder, swaraSegments, notationCsv, MAX_DURATION_MS, MAX_EVENTS }=require("../.test-build/studio/composition.js");
+const { renderMelody, encodeWav, SAMPLE_RATE }=require("../.test-build/studio/render.js");
+const { parseCompositions, loadCompositions, saveCompositions }=require("../.test-build/studio/storage.js");
+const studioConfig={ragaId:"yaman",saHz:130.81,register:"middle",voice:"flute"};
+function sampleClip(){
+  const r=new MelodyRecorder(studioConfig,10);
+  r.capture(10.1,0,.72);r.capture(10.2,0,.72);r.capture(10.4,204,.8);r.capture(10.7,null,.9);
+  return r.finish(11,"clip1","Example","2026-12-19T00:00:00.000Z");
+}
+test("recording preserves note timing, dynamics, rests and discards duplicate control samples",()=>{
+  const c=sampleClip();
+  assert.equal(c.duration,1000);
+  assert.deepEqual(c.points,[[0,null,0],[100,0,.72],[400,204,.8],[700,null,0]]);
+  assert.deepEqual(swaraSegments(c).map(s=>[s.start,s.end,s.label]),[[0,100,"Rest"],[100,400,"Sa"],[400,700,"Re"],[700,1000,"Rest"]]);
+  assert.match(notationCsv(c),/400,700,Re/);
+  assert.equal(new MelodyRecorder(studioConfig,0).finish(1,"empty","Empty"),null);
+});
+test("recorder handles exact timestamp replacements, pitch bends, muted notes and recording cap",()=>{
+  const r=new MelodyRecorder(studioConfig,0);
+  r.capture(0,0,.5);r.capture(0,12,.8);r.capture(.1,193.7,.334);r.capture(.2,204,0);
+  r.capture(.15,400,.8); // stale clock sample ignored
+  r.capture(150,1200,1);
+  const c=r.finish(200,"id","Example");
+  assert.equal(c.duration,MAX_DURATION_MS);
+  assert.deepEqual(c.points,[[0,12,.8],[100,194,.33],[200,null,0]]);
+  const dense=new MelodyRecorder(studioConfig,0);
+  for(let i=0;i<MAX_EVENTS+100;i++)dense.capture(i/1000,i%2===0?0:100,.8);
+  assert.equal(dense.full,true);
+  assert.ok(dense.finish(30,"dense","Dense").points.length<=MAX_EVENTS);
+});
+test("renderer uses consistent finite audio and fades end; WAV header matches PCM bytes",()=>{
+  const c=sampleClip(), audio=renderMelody(c);
+  assert.equal(audio.length,SAMPLE_RATE);
+  assert.ok(audio.slice(0,2000).every(x=>x===0));
+  assert.ok(audio.slice(4000,7000).some(x=>Math.abs(x)>.02));
+  assert.ok(audio.every(x=>Number.isFinite(x)&&Math.abs(x)<.5));
+  assert.equal(Math.abs(audio[audio.length-1]),0);
+  const wav=encodeWav(audio), v=new DataView(wav);
+  assert.equal(Buffer.from(wav).subarray(0,4).toString(),"RIFF");
+  assert.equal(Buffer.from(wav).subarray(8,12).toString(),"WAVE");
+  assert.equal(v.getUint32(24,true),SAMPLE_RATE);
+  assert.equal(v.getUint32(40,true),audio.length*2);
+  assert.equal(wav.byteLength,44+audio.length*2);
+});
+test("composition library validates bounded recordings, unique IDs and malformed data",()=>{
+  const c=sampleClip();
+  assert.deepEqual(parseCompositions(JSON.stringify([null,{...c,points:[[0,3000,.4]]},c,c,{...c,id:"bad",duration:999999}, {...c,id:"bad2",points:[[5,0,.5]]}])),[c]);
+  assert.equal(parseCompositions("corrupt").length,0);
+  assert.equal(parseCompositions(JSON.stringify(Array.from({length:12},(_,i)=>({...c,id:String(i)})))).length,10);
+  const data=new Map();global.localStorage={getItem:k=>data.get(k)??null,setItem:(k,v)=>data.set(k,v)};
+  assert.equal(saveCompositions([c]),true);assert.deepEqual(loadCompositions(),[c]);
+  global.localStorage={getItem(){throw Error("blocked")},setItem(){throw Error("quota")}};
+  assert.equal(saveCompositions([c]),false);assert.deepEqual(loadCompositions(),[]);
+  delete global.localStorage;
+});
+test("studio replay is independent of live melody; pause, seek, resume and stop preserve audio-clock position",async()=>{
+  const {contexts,timers}=installAudioMock(),audio=new AudioEngine();
+  assert.equal(audio.playComposition(sampleClip()),false);
+  await audio.start();const ctx=contexts[0];
+  const events=[];audio.setMelodyObserver((...args)=>events.push(args));
+  assert.equal(audio.playComposition(sampleClip()),true);
+  assert.equal(ctx.sources.length,1);assert.equal(audio.compositionView().playing,true);
+  ctx.currentTime=1.3;audio.play(204,.5);
+  assert.deepEqual(events,[[1.3,204,.5]]);
+  assert.ok(Math.abs(audio.compositionView().position-300)<1e-6);
+  audio.pauseComposition();assert.equal(ctx.sources[0].stopped,true);
+  ctx.currentTime=1.6;assert.ok(Math.abs(audio.compositionView().position-300)<1e-6);
+  audio.seekComposition(500);audio.playComposition(sampleClip());
+  assert.equal(ctx.sources[1].offset,.5);assert.equal(audio.compositionView().playing,true);
+  ctx.currentTime=1.8;audio.seekComposition(700);
+  assert.equal(ctx.sources[1].stopped,true);assert.equal(ctx.sources[2].offset,.7);
+  const source=ctx.sources[2];source.onended();
+  assert.equal(audio.compositionView().playing,false);assert.equal(audio.compositionView().position,1000);
+  audio.playComposition(sampleClip());assert.equal(ctx.sources[3].offset,0);
+  audio.stopComposition();assert.equal(audio.compositionView().position,0);
+  audio.playComposition(sampleClip());audio.stop();
+  assert.equal(ctx.sources[4].stopped,true);assert.equal(audio.compositionView().id,null);assert.equal(timers.size,0);
 });

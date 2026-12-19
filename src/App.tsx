@@ -10,6 +10,10 @@ import { Wiggle, murkiSequence } from "./gamaka";
 import { clamp01, zone, cameraError } from "./gesture";
 import { discreteInterface, HeldNotes, keyIndex, PlayingInterface } from "./play/input";
 import { SwaraSurface } from "./play/SwaraSurface";
+import { StudioPanel } from "./studio/StudioPanel";
+import { Composition, MelodyRecorder, MAX_COMPOSITIONS, MAX_DURATION_MS } from "./studio/composition";
+import { loadCompositions, saveCompositions } from "./studio/storage";
+import { PlaybackView } from "./studio/player";
 import { PracticePanel } from "./practice/PracticePanel";
 import { PracticeConfig, PracticeSession, PracticeView } from "./practice/engine";
 import { addResult, loadHistory, saveHistory } from "./practice/history";
@@ -33,6 +37,13 @@ const TRAIL_SECS = 5, TR_TOP = 60, TR_BOT = H - 110, MURKI_STEP = 0.07;
 export default function App() {
   const [started, setStarted] = useState(false);
   const [audioReady, setAudioReady] = useState(false);
+  const [compositions,setCompositions]=useState(loadCompositions);
+  const [selectedCompositionId,setSelectedCompositionId]=useState<string|null>(null);
+  const [recording,setRecording]=useState(false);
+  const [recordElapsed,setRecordElapsed]=useState(0);
+  const [studioSaved,setStudioSaved]=useState(true);
+  const [studioMessage,setStudioMessage]=useState("");
+  const [playback,setPlayback]=useState<PlaybackView>({id:null,playing:false,position:0,duration:0});
   const [practiceView, setPracticeView] = useState<PracticeView|null>(null);
   const [practiceConfig, setPracticeConfig] = useState<PracticeConfig|null>(null);
   const [practiceRunning, setPracticeRunning] = useState(false);
@@ -81,6 +92,11 @@ export default function App() {
   const dronePattern = DRONE_PATTERNS.find(p => p.id === droneTuning)!;
 
   const audio = useRef(new AudioEngine());
+  const compositionRef=useRef(compositions);
+  const recorderRef=useRef<MelodyRecorder|null>(null);
+  const lastRecordClock=useRef(0), lastStudioUpdate=useRef(0);
+  const playbackRef=useRef(playback);
+  const selectedComposition=compositions.find(c=>c.id===selectedCompositionId)??compositions[0]??null;
   const practiceSession = useRef<PracticeSession|null>(null);
   const practiceRestoreRhythm = useRef(false);
   const practiceLastUpdate = useRef(0);
@@ -141,6 +157,63 @@ export default function App() {
   useEffect(() => {
     resetInput(); markTracking(false);
   }, [dual, handPreference, swapHands, controlRole]);
+
+  function updateCompositions(next:Composition[]){
+    compositionRef.current=next;setCompositions(next);setStudioSaved(saveCompositions(next));
+  }
+  function refreshPlayback(){
+    const next=audio.current.compositionView(), old=playbackRef.current;
+    if(next.id!==old.id||next.playing!==old.playing||next.position!==old.position||next.duration!==old.duration){
+      playbackRef.current=next;setPlayback(next);
+    }
+  }
+  function beginRecording(){
+    const clock=audio.current.clockTime();
+    if(clock===null||recorderRef.current||compositionRef.current.length>=MAX_COMPOSITIONS||audio.current.compositionView().playing)return;
+    const recorder=new MelodyRecorder({ragaId:raga.id,saHz:saFrequency(sa),register,voice},clock);
+    recorderRef.current=recorder;lastRecordClock.current=clock;setRecordElapsed(0);setRecording(true);setStudioMessage("");
+    audio.current.setMelodyObserver((t,c,v)=>{recorder.capture(t,c,v);lastRecordClock.current=t;});
+  }
+  function finishRecording(reason=""){
+    const recorder=recorderRef.current;if(!recorder)return;
+    recorderRef.current=null;audio.current.setMelodyObserver(null);setRecording(false);
+    const clock=audio.current.clockTime()??lastRecordClock.current;
+    const id=typeof crypto.randomUUID==="function"?crypto.randomUUID():`melody-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const title=`Melody ${new Date().toLocaleString(undefined,{month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"})}`;
+    const clip=recorder.finish(clock,id,title);
+    if(!clip){setStudioMessage("No sounding notes recorded.");return;}
+    audio.current.stopComposition();refreshPlayback();
+    updateCompositions([clip,...compositionRef.current]);setSelectedCompositionId(clip.id);
+    setStudioMessage(reason?reason+" Melody saved.":"Melody saved.");
+  }
+  function selectComposition(id:string){
+    audio.current.stopComposition();refreshPlayback();setSelectedCompositionId(id);setStudioMessage("");
+  }
+  function playSelectedComposition(){
+    if(!selectedComposition||recorderRef.current)return;
+    try{if(!audio.current.playComposition(selectedComposition)){setStudioMessage("Start audio to play.");return;}refreshPlayback();setStudioMessage("");}
+    catch{setStudioMessage("This melody could not be played. Try exporting WAV.");}
+  }
+  function renameSelected(title:string){
+    if(!selectedComposition||recorderRef.current||!title.trim())return;
+    updateCompositions(compositionRef.current.map(c=>c.id===selectedComposition.id?{...c,title:title.trim().slice(0,60)}:c));
+  }
+  function deleteSelected(){
+    if(!selectedComposition||recorderRef.current)return;
+    audio.current.stopComposition();refreshPlayback();
+    const next=compositionRef.current.filter(c=>c.id!==selectedComposition.id);
+    updateCompositions(next);setSelectedCompositionId(next[0]?.id??null);setStudioMessage("Melody deleted.");
+  }
+  function studioTick(){
+    const clock=audio.current.clockTime();if(clock===null)return;
+    const recorder=recorderRef.current;
+    if(recorder&&(recorder.elapsed(clock)>=MAX_DURATION_MS||recorder.full)){finishRecording("Recording limit reached.");return;}
+    if(clock-lastStudioUpdate.current>=.1||clock<lastStudioUpdate.current){
+      lastStudioUpdate.current=clock;
+      if(recorder)setRecordElapsed(recorder.elapsed(clock));
+      refreshPlayback();
+    }
+  }
 
   function updatePracticeHistory(next: typeof practiceHistory) {
     practiceHistoryRef.current=next; setPracticeHistory(next); setPracticeSaved(saveHistory(next));
@@ -215,6 +288,7 @@ export default function App() {
   }
 
   function cycleSetting(target: SettingTarget) {
+    if(recorderRef.current&&target!=="mode"){setStatus("Finish recording before changing raga or Sa.");return;}
     if (target === "raga") {
       const list = RAGAS.filter(item => item.tradition === ragaRef.current.tradition);
       setRagaId(id => list[(list.findIndex(item => item.id === id) + 1) % list.length].id);
@@ -278,6 +352,7 @@ export default function App() {
 
   function dispose() {
     running.current = false; runId.current++;
+    recorderRef.current=null;audio.current.setMelodyObserver(null);
     practiceSession.current=null;practiceRestoreRhythm.current=false;
     if (raf.current !== undefined) cancelAnimationFrame(raf.current);
     raf.current = undefined;
@@ -289,7 +364,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    const release = () => { if (document.hidden || !document.hasFocus()) { resetInput(); if(practiceSession.current)cancelPractice("Practice interrupted when the window lost focus. Start again."); } };
+    const release = () => { if (document.hidden || !document.hasFocus()) { finishRecording("Recording ended when the window lost focus.");audio.current.pauseComposition();refreshPlayback();resetInput(); if(practiceSession.current)cancelPractice("Practice interrupted when the window lost focus. Start again."); } };
     const down = (event: KeyboardEvent) => {
       if (!running.current || !discreteInterface(playingRef.current) || event.ctrlKey || event.altKey || event.metaKey) return;
       const target = event.target;
@@ -404,8 +479,8 @@ export default function App() {
   }
 
   function stop() {
-    cancelPractice();setAudioReady(false);
-    dispose(); markTracking(false); setStarted(false); setCameraState("off");
+    finishRecording();cancelPractice();setAudioReady(false);
+    dispose(); refreshPlayback(); markTracking(false); setStarted(false); setCameraState("off");
     setReadout({ label: "-", dev: 0, on: false });
     setBeatPosition(null);
     setStatus("Stopped. Start when you are ready to play.");
@@ -592,6 +667,7 @@ export default function App() {
 
       audio.current.play(gate ? cents : null, e.volume);
       feedPractice(gate && e.volume>.04 ? cents : null);
+      studioTick();
       const beat = audio.current.rhythmPosition();
       if (beat?.ordinal !== beatRef.current?.ordinal || beat?.index !== beatRef.current?.index || beat?.cycle !== beatRef.current?.cycle) {
         beatRef.current = beat; setBeatPosition(beat);
@@ -638,17 +714,17 @@ export default function App() {
       </nav>
       <div className="controls">
         <label>Tradition
-          <select value={tradition} onChange={(e) => setTradition(e.target.value as Tradition)}>
+          <select disabled={recording} value={tradition} onChange={(e) => setTradition(e.target.value as Tradition)}>
             <option>Hindustani</option><option>Carnatic</option>
           </select>
         </label>
         <label>Raga
-          <select value={ragaId} onChange={(e) => setRagaId(e.target.value)}>
+          <select disabled={recording} value={ragaId} onChange={(e) => setRagaId(e.target.value)}>
             {ragaList.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
           </select>
         </label>
         <label>Sa
-          <select value={sa} onChange={(e) => setSa(Number(e.target.value))}>
+          <select disabled={recording} value={sa} onChange={(e) => setSa(Number(e.target.value))}>
             {SA_NAMES.map((n, i) => <option key={n} value={i}>{n}</option>)}
           </select>
         </label>
@@ -658,12 +734,12 @@ export default function App() {
           </select>
         </label>
         <label>Voice
-          <select value={voice} onChange={e => setVoice(e.target.value as Voice)}>
+          <select disabled={recording} value={voice} onChange={e => setVoice(e.target.value as Voice)}>
             <option value="flute">Soft flute</option><option value="pure">Pure tone</option>
           </select>
         </label>
         <label>Melody register
-          <select value={register} onChange={e => setRegister(e.target.value as Register)}>
+          <select disabled={recording} value={register} onChange={e => setRegister(e.target.value as Register)}>
             <option value="low">Low (mandra)</option><option value="middle">Middle (madhya)</option><option value="high">High (taar)</option>
           </select>
         </label>
@@ -745,6 +821,12 @@ export default function App() {
       <PracticePanel raga={raga} bpm={bpm} audioReady={audioReady} running={practiceRunning} view={practiceView}
         sessionConfig={practiceConfig} history={practiceHistory} saved={practiceSaved} message={practiceMessage}
         onStart={beginPractice} onCancel={()=>cancelPractice()} onClear={()=>updatePracticeHistory([])} />
+
+      <StudioPanel ready={audioReady} recording={recording} elapsed={recordElapsed} library={compositions} selected={selectedComposition}
+        playback={playback} saved={studioSaved} message={studioMessage} onRecord={beginRecording} onFinish={()=>finishRecording()}
+        onSelect={selectComposition} onPlay={playSelectedComposition} onPause={()=>{audio.current.pauseComposition();refreshPlayback();}}
+        onStop={()=>{audio.current.stopComposition();refreshPlayback();}} onSeek={ms=>{audio.current.seekComposition(ms);refreshPlayback();}}
+        onRename={renameSelected} onDelete={deleteSelected}/>
 
       {isDiscrete && <SwaraSurface key={`${playingInterface}:${raga.id}`} kind={playingInterface === "wheel" ? "wheel" : "keyboard"}
         notes={notes} active={activeIndex < 0 ? null : activeIndex}

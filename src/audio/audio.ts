@@ -2,6 +2,8 @@ import { clamp, DroneTuning, FLUTE_HARMONICS, harmonicWave, hold, melodyFrequenc
 import { TanpuraEngine } from "./tanpura";
 import { RhythmEngine } from "./rhythm";
 import { Tala, TALAS } from "../rhythm/talas";
+import { Composition } from "../studio/composition";
+import { CompositionPlayer } from "../studio/player";
 import { normalizeBpm } from "../rhythm/transport";
 
 export type Voice = "flute" | "pure";
@@ -10,6 +12,8 @@ export type { DroneTuning, Register } from "./synthesis";
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
+  private recorder: ((time:number,cents:number|null,volume:number)=>void)|null=null;
+  private player: CompositionPlayer|null=null;
   private master: GainNode | null = null;
   private voice: GainNode | null = null;
   private oscillators: OscillatorNode[] = [];
@@ -121,6 +125,17 @@ export class AudioEngine {
   restartRhythm() { return this.rhythm?.restart() ?? null; }
   clockTime() { return this.ctx?.state === "running" ? this.ctx.currentTime : null; }
 
+  setMelodyObserver(observer: ((time:number,cents:number|null,volume:number)=>void)|null){this.recorder=observer;}
+  playComposition(c:Composition){
+    if(!this.ctx||!this.master||this.ctx.state!=="running")return false;
+    if(!this.player)this.player=new CompositionPlayer(this.ctx,this.master);
+    this.player.load(c);this.player.play();return true;
+  }
+  pauseComposition(){this.player?.pause();}
+  stopComposition(){this.player?.stop();}
+  seekComposition(ms:number){this.player?.seek(ms);}
+  compositionView(){return this.player?.view()??{id:null,playing:false,position:0,duration:0};}
+
   private setPitch(cents: number, attack: boolean) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime, hz = melodyFrequency(this.saHz, cents, this.register);
@@ -139,6 +154,7 @@ export class AudioEngine {
   play(cents: number | null, volume = 0.5) {
     if (!this.ctx || !this.voice) return;
     const t = this.ctx.currentTime;
+    this.recorder?.(t,cents,volume);
     if (cents === null || !Number.isFinite(cents)) {
       if (this.lastCents !== null) {
         hold(this.voice.gain, t);
@@ -165,6 +181,7 @@ export class AudioEngine {
   }
 
   stop() {
+    this.recorder=null;this.player?.dispose();this.player=null;
     this.droneOn = false;
     this.rhythmOn = false;
     this.rhythm?.dispose(); this.rhythm = null;

@@ -98,3 +98,23 @@ input[type=range], input[type=checkbox] { accent-color: var(--teal); }
 .practice-history-list span { display: flex; flex-direction: column; }
 .practice-history-list small { opacity: .7; font-size: .75rem; }
 @media(max-width:480px) { .practice-live {grid-template-columns: 1fr 1fr;} .practice-feedback {grid-row:2;grid-column:1/-1;} .practice-results {grid-template-columns:repeat(2,1fr);} }
+.studio-panel button:disabled { opacity: .5; cursor: default; }
+.recording-button { background: #e3a39c; border-color: #e3a39c; color: var(--ink); }
+.studio-progress { width: 100%; accent-color: #e3a39c; margin-top: 10px; }
+.studio-library { border-top: 1px solid #3fa7a045; margin-top: 14px; padding-top: 14px; }
+.studio-library select { max-width: 100%; width: 100%; }
+.studio-meta { display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap; font-size:.8rem; opacity:.72; margin:8px 0; }
+.studio-transport { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:12px 0; font-size:.8rem; }
+.studio-transport input { flex:1; min-width:90px; }
+.studio-timeline { padding:10px; border-radius:8px; background:#201b2d; }
+.timeline-axis { display:flex; justify-content:space-between; font-size:.72rem; opacity:.6; margin-bottom:6px; }
+.timeline-track { height:104px; position:relative; border:1px solid #3fa7a055; background:repeating-linear-gradient(to bottom,transparent 0 9px,#3fa7a015 9px 10px); overflow:hidden; border-radius:4px; }
+.timeline-segment { position:absolute; height:7px; background:var(--teal); min-width:1px; border-radius:2px; }
+.timeline-segment.rest { background:#efe6d240; height:3px; }
+.timeline-playhead { position:absolute; top:0; bottom:0; width:2px; background:var(--marigold); pointer-events:none; }
+.notation-list { display:flex; gap:5px; overflow-x:auto; padding:10px 0 2px; }
+.notation-list>span { flex:none; min-width:42px; padding:5px 6px; text-align:center; display:flex; flex-direction:column; border:1px solid #3fa7a055; border-radius:5px; }
+.notation-list>span.current { border-color:var(--marigold); color:var(--marigold); }
+.notation-list small { opacity:.65; font-size:.66rem; }
+.studio-actions { gap:8px; }
+.studio-library input:not([type=range]) { background:var(--panel); color:var(--ivory); border:1px solid var(--teal); padding:8px; border-radius:6px; font:inherit; }

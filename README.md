@@ -77,3 +77,12 @@ Start audio, choose a raga and any playing interface, then open **Learn & practi
 - The target note is highlighted in the swara wheel or keyboard. Camera/freehand players see the target and cents deviation in the exercise panel. Feedback measures the app's commanded melody, not microphone pitch, actual audio output or external instruments.
 - Completed results are retained in browser local storage (latest 30, ten displayed) and can be cleared. No account or network storage is needed. Cancelled exercises are not saved. Changing relevant settings or leaving the window ends an active exercise.
 - Timing and scoring are software estimates based on the audio clock and observed frame samples. Real camera latency, accessibility and listening quality still need manual verification.
+
+## Recording studio (CP7, v0.8.0)
+
+Open **Recording studio** after starting audio. Record a melody with any playing interface, then stop to save it. Each clip retains timestamped pitch (including glides/bends), dynamics, rests and the original raga, Sa, voice and register. The recording stops at two minutes or the bounded event limit. Moving away from the window or stopping audio saves an active recording; an empty recording is discarded. Raga, Sa, voice and register are locked while recording.
+
+- Library: up to ten compositions stored locally in your browser, with rename, selection and confirmed deletion. No clips are silently overwritten when full. If browser storage fails, export the in-memory compositions before closing the tab.
+- Playback: play, pause, seek or stop. Playback is a separate synthesized melody track through the app's audio output, so you can play along live or use Learn & practice simultaneously. The timeline and notation show nearest swaras; the raw project retains the pitch changes.
+- Export: mono 24 kHz, 16-bit PCM WAV, JSON project (timestamped controls and metadata), or CSV nearest-swara timeline. JSON import is not implemented in this release.
+- This is melody-event recording and re-synthesis, not a bit-exact copy of the live audio mix. It does not record microphone, video, tanpura, tala or master-volume automation. Live and replay timbres can differ slightly; listening, browser download behavior and real device tracking still require manual testing.
